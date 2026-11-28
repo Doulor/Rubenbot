@@ -85,20 +85,20 @@ test('关于首访与实页布局同构，回切先读缓存，随后可展示�
   const layout = () => view.walk().filter(n => n.matches('section')).map(n => n.className);
   const skeleton = layout();
   assert.ok(hasSkeleton(view));
-  assert.equal(skeleton.length, 6);
-  assert.equal(view.querySelector('img').getAttribute('src'), '/static/favicon.svg');
+  assert.equal(skeleton.length, 5);
+  assert.equal(view.querySelector('img').getAttribute('src'), '/static/about-icon.png');
   assert.equal(view.querySelector('button'), null);
   run(`pending['/api/about'].resolve(${JSON.stringify(about)})`);
   await first;
   assert.deepEqual(layout(), skeleton);
   assert.equal(run(`$('#page-title').textContent`), '关于');
-  for (const text of ['v1.2.3', 'abcdef0', 'base-chat', 'pool-first', '2 个 · 轮询', '已连接', '已发现 6 · 已启用 0']) {
+  for (const text of ['v1.2.3', 'abcdef0', 'base-chat', '已连接', '已发现 6 · 已启用 0']) {
     assert.ok(view.textContent.includes(text), text);
   }
   assert.equal(view.querySelector('pre').textContent, about.license.text);
   const links = view.walk().filter(n => n.matches('a'));
   assert.deepEqual(view.walk().filter(n => n.matches('h2')).map(n => n.textContent),
-    ['RubenBotv1.2.3', '软件更新', '喜欢 RubenBot？给个 Star 支持一下', '模块模型', '运行信息', '开源许可']);
+    ['RubenBotv1.2.3', '软件更新', '喜欢 RubenBot？给个 Star 支持一下', '运行信息', '开源许可']);
   assert.deepEqual(links.map(n => n.getAttribute('href')),
     [`${repository}/commit/${sha}`, repository, repository, `${repository}/releases`, `${repository}/issues`]);
   assert.equal(links[0].getAttribute('title'), `部署盖戳 · ${sha}`);

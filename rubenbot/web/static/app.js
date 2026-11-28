@@ -1174,14 +1174,12 @@ function aboutLayout(data) {
   const bar = () => skeletonBar("8ch");
   const strategy = name => MODEL_POOL_STRATEGY_LABELS[name] || name;
   const states = { connected: "已连接", disconnected: "未连接", disabled: "未启用", not_running: "未运行" };
-  const roleNames = { chat: "对话", extract: "事实抽取", consolidate: "记忆归纳", gate: "分寸审查",
-    fast: "快速任务", reply_gate: "回复门分类", summary: "滚动摘要", vision: "看图", distill: "画像提炼" };
   const source = p?.commit_source === "deploy" ? "部署盖戳" : "Git HEAD";
   const commit = !p ? bar() : p.commit ? aboutLink(p.commit_url, p.commit.slice(0, 7), `${source} · ${p.commit}`)
     : `未知（${p.commit_reason}）`;
   const version = () => p ? `v${p.version}` : skeletonBar("6ch");
   const project = h("section", { class: "card about-identity" },
-    h("img", { src: "/static/favicon.svg", alt: "", width: 72, height: 72 }),
+    h("img", { class: "about-icon", src: "/static/about-icon.png", alt: "RubenBot", width: 72, height: 72 }),
     h("h2", { class: "about-name" }, p ? p.name : "RubenBot", h("small", { class: "tag accent mono" }, version())),
     h("p", { class: "about-tagline" }, "以记忆为核心的拟人社交聊天框架"),
     h("p", { class: "about-copy" }, "无论群聊还是私聊，RubenBot 都有自己的性格和节奏。它会记得你说过的事，也会在合适的时候插一句嘴。"));
@@ -1199,10 +1197,6 @@ function aboutLayout(data) {
     h("nav", { class: "about-links", "aria-label": "项目链接" },
       ...[["", "仓库"], ["/releases", "发行版"], ["/issues", "反馈问题"]].map(([path, label]) =>
         repo ? aboutLink(repo + path, label) : skeletonBar(`${label.length}em`))));
-  const roles = runtime ? Object.entries(runtime.roles) : Object.keys(roleNames).map(role => [role, null]);
-  const pools = card("模块模型", { hint: "首选模型 / 池内数量与策略", body: roles.map(([role, pool]) =>
-    kvRow(Object.hasOwn(roleNames, role) ? roleNames[role] : role, pool ? [pool.model || "未配置",
-      h("small", { class: "about-pool" }, `${pool.count} 个 · ${strategy(pool.strategy)}`)] : [bar(), h("small", { class: "about-pool" }, bar())])) });
   const info = card("运行信息", { body: [
     kvRow("当前对话首选", runtime ? runtime.roles.chat.model || "未配置" : bar()),
     ...["chat", "extract", "consolidate", "gate"].map(role => {
@@ -1218,7 +1212,7 @@ function aboutLayout(data) {
   const license = card("开源许可", { body: !data ? skeletonBar("14ch") : data.license.text
     ? h("details", { class: "about-license" }, h("summary", {}, `${data.license.name} · 查看许可全文`), h("pre", {}, data.license.text))
     : `${data.license.name} · 未能读取许可文件` });
-  return h("div", { class: "grid about-page" }, project, updates, community, h("div", { class: "grid grid-2" }, pools, info), license);
+  return h("div", { class: "grid about-page" }, project, updates, community, info, license);
 }
 
 async function renderAbout(view) {

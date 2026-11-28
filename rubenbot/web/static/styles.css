@@ -579,6 +579,7 @@ button {
   gap: 6px 12px;
 }
 .about-name { margin: 6px 0 0; font-size: clamp(28px, 3vw, 36px); line-height: 1.15; }
+.about-icon { border-radius: 18px; }
 .about-tagline { margin: 0; font-weight: 600; color: var(--text-soft); }
 .about-copy { max-width: 38em; margin: 0; color: var(--text-soft); font-size: 14px; line-height: 1.7; text-wrap: pretty; }
 .about-community h2 { margin: 0; font-size: 19px; line-height: 1.4; }
@@ -590,7 +591,6 @@ button {
 .about-update { justify-content: flex-end; font-family: var(--font-sans); }
 .about-page .kv { align-items: center; }
 .about-page .kv .k { max-width: 50%; overflow-wrap: anywhere; }
-.about-pool { display: block; margin-top: 2px; color: var(--muted); font-size: 12.5px; }
 .about-license summary { cursor: pointer; font-size: 13px; }
 .about-license pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.65 var(--font-mono); }
 
