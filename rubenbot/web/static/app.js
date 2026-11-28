@@ -576,7 +576,7 @@ const PAGES = {
   plugins: { title: "插件", sub: "发现与管理插件，或调整已安装插件的配置", render: renderPlugins },
   logs: { title: "日志", sub: "最近的运行日志", render: renderLogs },
   settings: { title: "设置", sub: "搜索、主动触达、适配器与运行环境", render: renderSettings },
-  about: { title: "关于", sub: "项目版本、开源许可与当前运行环境", render: renderAbout },
+  about: { title: "关于", sub: "认识 RubenBot，查看更新与开源项目", render: renderAbout },
 };
 
 const state = {
@@ -1145,12 +1145,12 @@ function kvRow(key, value) {
 /* 关于：首访骨架与真实内容共用布局，更新检查只改按钮旁的结果。       */
 /* ------------------------------------------------------------------ */
 
-function aboutLink(url, label, title) {
-  return h("a", { class: "about-link", href: url, target: "_blank", rel: "noopener noreferrer", title }, label);
+function aboutLink(url, label, title, className = "about-link") {
+  return h("a", { class: className, href: url, target: "_blank", rel: "noopener noreferrer", title }, label);
 }
 
 function updateCheck() {
-  const result = h("span", { class: "about-result", role: "status" });
+  const result = h("span", { class: "about-result", role: "status" }, "尚未检查");
   const button = h("button", { type: "button", class: "btn btn-sm", onclick: async () => {
     if (button.disabled) return;
     button.disabled = true;
@@ -1166,7 +1166,7 @@ function updateCheck() {
       if (!(err instanceof Unauthorized)) result.textContent = "检查失败，请稍后再试";
     } finally { button.disabled = false; }
   } }, icon("refresh"), "检查更新");
-  return h("div", { class: "about-update" }, button, result);
+  return h("span", { class: "about-update" }, result, button);
 }
 
 function aboutLayout(data) {
@@ -1179,11 +1179,26 @@ function aboutLayout(data) {
   const source = p?.commit_source === "deploy" ? "部署盖戳" : "Git HEAD";
   const commit = !p ? bar() : p.commit ? aboutLink(p.commit_url, p.commit.slice(0, 7), `${source} · ${p.commit}`)
     : `未知（${p.commit_reason}）`;
-  const project = h("section", { class: "card card-pad" },
-    h("div", { class: "about-meta" }, "项目", p ? aboutLink(p.repository_url, "GitHub 仓库 ↗") : bar()),
-    h("h2", { class: "about-name" }, p ? p.name : skeletonBar("7ch", "1em"),
-      h("small", { class: "mono" }, p ? `v${p.version}` : bar())),
-    h("div", { class: "about-release" }, h("span", {}, "当前提交 · ", commit), data ? updateCheck() : skeletonBar("96px", "32px")));
+  const version = () => p ? `v${p.version}` : skeletonBar("6ch");
+  const project = h("section", { class: "card about-identity" },
+    h("img", { src: "/static/favicon.svg", alt: "", width: 72, height: 72 }),
+    h("h2", { class: "about-name" }, p ? p.name : "RubenBot", h("small", { class: "tag accent mono" }, version())),
+    h("p", { class: "about-tagline" }, "以记忆为核心的拟人社交聊天框架"),
+    h("p", { class: "about-copy" }, "无论群聊还是私聊，RubenBot 都有自己的性格和节奏。它会记得你说过的事，也会在合适的时候插一句嘴。"));
+  const updates = card("软件更新", { body: [
+    kvRow("当前版本", h("span", { class: "mono" }, version())),
+    kvRow("当前提交", commit),
+    kvRow("更新状态", data ? updateCheck() : h("span", { class: "about-update" }, bar(), skeletonBar("96px", "32px"))),
+  ] });
+  const repo = p?.repository_url.replace(/\/+$/, "");
+  const community = h("section", { class: "card about-community" },
+    h("span", { class: "about-star", "aria-hidden": "true" }, "☆"),
+    h("h2", {}, "喜欢 RubenBot？给个 Star 支持一下"),
+    h("p", { class: "about-copy" }, "也欢迎把群聊里的使用心得和遇到的问题告诉我们。"),
+    repo ? aboutLink(repo, "去 GitHub 点 Star", undefined, "btn btn-primary about-cta") : skeletonBar("14em", "40px"),
+    h("nav", { class: "about-links", "aria-label": "项目链接" },
+      ...[["", "仓库"], ["/releases", "发行版"], ["/issues", "反馈问题"]].map(([path, label]) =>
+        repo ? aboutLink(repo + path, label) : skeletonBar(`${label.length}em`))));
   const roles = runtime ? Object.entries(runtime.roles) : Object.keys(roleNames).map(role => [role, null]);
   const pools = card("模块模型", { hint: "首选模型 / 池内数量与策略", body: roles.map(([role, pool]) =>
     kvRow(Object.hasOwn(roleNames, role) ? roleNames[role] : role, pool ? [pool.model || "未配置",
@@ -1203,7 +1218,7 @@ function aboutLayout(data) {
   const license = card("开源许可", { body: !data ? skeletonBar("14ch") : data.license.text
     ? h("details", { class: "about-license" }, h("summary", {}, `${data.license.name} · 查看许可全文`), h("pre", {}, data.license.text))
     : `${data.license.name} · 未能读取许可文件` });
-  return h("div", { class: "grid about-page" }, project, h("div", { class: "grid grid-2" }, pools, info), license);
+  return h("div", { class: "grid about-page" }, project, updates, community, h("div", { class: "grid grid-2" }, pools, info), license);
 }
 
 async function renderAbout(view) {

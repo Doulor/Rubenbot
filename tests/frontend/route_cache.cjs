@@ -65,7 +65,7 @@ test('模型页首访显示两张卡的骨架，旧设置链接回切复用模�
 });
 
 const sha = 'abcdef0'.padEnd(40, '1');
-const repository = 'https://github.com/Doulor/Rubenbot';
+const repository = 'https://github.com/example/test-fork';
 const about = {
   project: {name: 'RubenBot', version: '1.2.3', repository_url: repository, commit_source: 'deploy', commit: sha, commit_url: `${repository}/commit/${sha}`},
   license: {name: 'MIT', text: 'MIT License\n\nCopyright (c) test'},
@@ -85,7 +85,9 @@ test('关于首访与实页布局同构，回切先读缓存，随后可展示�
   const layout = () => view.walk().filter(n => n.matches('section')).map(n => n.className);
   const skeleton = layout();
   assert.ok(hasSkeleton(view));
-  assert.equal(skeleton.length, 4);
+  assert.equal(skeleton.length, 6);
+  assert.equal(view.querySelector('img').getAttribute('src'), '/static/favicon.svg');
+  assert.equal(view.querySelector('button'), null);
   run(`pending['/api/about'].resolve(${JSON.stringify(about)})`);
   await first;
   assert.deepEqual(layout(), skeleton);
@@ -95,8 +97,11 @@ test('关于首访与实页布局同构，回切先读缓存，随后可展示�
   }
   assert.equal(view.querySelector('pre').textContent, about.license.text);
   const links = view.walk().filter(n => n.matches('a'));
-  assert.deepEqual(links.map(n => n.getAttribute('href')), [repository, `${repository}/commit/${sha}`]);
-  assert.equal(links[1].getAttribute('title'), `部署盖戳 · ${sha}`);
+  assert.deepEqual(view.walk().filter(n => n.matches('h2')).map(n => n.textContent),
+    ['RubenBotv1.2.3', '软件更新', '喜欢 RubenBot？给个 Star 支持一下', '模块模型', '运行信息', '开源许可']);
+  assert.deepEqual(links.map(n => n.getAttribute('href')),
+    [`${repository}/commit/${sha}`, repository, repository, `${repository}/releases`, `${repository}/issues`]);
+  assert.equal(links[0].getAttribute('title'), `部署盖戳 · ${sha}`);
   assert.ok(links.every(n => n.getAttribute('target') === '_blank' && n.getAttribute('rel').includes('noopener')));
   assert.equal(run(`'/api/about/update' in pending`), false);
   const cached = view.querySelector('.about-page');
