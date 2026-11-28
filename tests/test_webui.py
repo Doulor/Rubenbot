@@ -995,10 +995,10 @@ def test_persona_examples_startup_and_hot_reload(tmp_path):
             assert result["applied"] == ["persona"]
             assert result["resolution"] == {f"persona.{key}": "hot" for key in options}
             assert result["structured"]["persona"] == {"path": str(soul), "examples_enabled": True, **options}
-            assert bot.context.persona.system_prompt() == "## 我说话的样子\n- 新示例\n\n# 旧人格\n"
+            assert bot.context.persona.system_prompt() == "## 我说话的样子\n新示例\n\n# 旧人格\n"
             assert c.put("/api/persona", json={"text": "# 新人格"}).json()["applied"]
             prompt = bot.persona.system_prompt()
-            assert prompt == "## 我说话的样子\n- 新示例\n\n# 新人格\n"
+            assert prompt == "## 我说话的样子\n新示例\n\n# 新人格\n"
             assert c.get("/api/persona/preview").json()["prompt"].startswith(prompt)
             invalid = c.put("/api/config", json={"config": {"persona": {"examples_position": "middle"}}})
             assert invalid.status_code == 422
@@ -1022,35 +1022,78 @@ def test_persona_examples_crud(client, config, tmp_path):
     assert data["count"] == 5
     assert not examples_path.exists()
 
-    # 新增：去首尾空白后落盘，加载器按 limit 5 和 10 都能读
-    added = client.post("/api/persona/examples", json={"text": "  情境：A Ruben：你好  "}).json()
+    # 新增一段对话：说话人按出现顺序归一，加载器按 limit 5 和 10 都能读
+    convo = [
+        {"speaker": "A", "text": "还有现在真的还需要古法编程吗"},
+        {"speaker": "B", "text": "学了总比没学好"},
+        {"speaker": "C", "text": "需要学一些底层吧"},
+        {"speaker": "C", "text": "不然就成许愿编程了"},
+    ]
+    added = client.post("/api/persona/examples", json={"turns": convo}).json()
     assert added["total"] == 1
     assert added["active"] == 1
-    assert added["examples"] == ["情境：A Ruben：你好"]
-    assert json.loads(examples_path.read_text(encoding="utf-8")) == ["情境：A Ruben：你好"]
+    assert added["examples"] == [convo]
+    assert json.loads(examples_path.read_text(encoding="utf-8")) == [convo]
     from rubenbot.persona import load_reply_examples
 
-    assert load_reply_examples(examples_path, limit=5) == ["情境：A Ruben：你好"]
-    assert load_reply_examples(examples_path, limit=10) == ["情境：A Ruben：你好"]
+    assert load_reply_examples(examples_path, limit=5) == [convo]
+    assert load_reply_examples(examples_path, limit=10) == [convo]
+
+    # 旧的单条 text 仍兼容：落成一轮对话
+    added = client.post("/api/persona/examples", json={"text": "  情境：A Ruben：你好  "}).json()
+    assert added["examples"][1] == [{"speaker": "", "text": "情境：A Ruben：你好"}]
 
     # 重复与空内容被拒，文件不动
-    assert client.post("/api/persona/examples", json={"text": "情境：A Ruben：你好"}).status_code == 422
-    for bad in ({"text": ""}, {"text": "   "}, {}):
+    assert client.post("/api/persona/examples", json={"turns": convo}).status_code == 422
+    for bad in ({"text": ""}, {"text": "   "}, {}, {"turns": []}, {"turns": [{"speaker": "A", "text": ""}]}):
         assert client.post("/api/persona/examples", json=bad).status_code == 422
-    assert json.loads(examples_path.read_text(encoding="utf-8")) == ["情境：A Ruben：你好"]
+    assert json.loads(examples_path.read_text(encoding="utf-8")) == [
+        convo, [{"speaker": "", "text": "情境：A Ruben：你好"}]
+    ]
 
-    # 再加两条：改第二条、删第一条
-    client.post("/api/persona/examples", json={"text": "第二条"}).raise_for_status()
-    client.post("/api/persona/examples", json={"text": "第三条"}).raise_for_status()
-    updated = client.put("/api/persona/examples/1", json={"text": "第二条·改"}).json()
-    assert updated["examples"] == ["情境：A Ruben：你好", "第二条·改", "第三条"]
-    assert client.put("/api/persona/examples/1", json={"text": "第三条"}).status_code == 422
-    assert client.put("/api/persona/examples/3", json={"text": "x"}).status_code == 404
-    assert client.put("/api/persona/examples/-1", json={"text": "x"}).status_code == 404
+    # 话语子资源：往第一段对话里直接加一轮、改一轮、删一轮
+    added = client.post("/api/persona/examples/0/turns", json={"speaker": "A", "text": "那我先去学学"}).json()
+    assert added["examples"][0] == convo + [{"speaker": "A", "text": "那我先去学学"}]
+    assert client.post("/api/persona/examples/0/turns", json={"text": ""}).status_code == 422
+    assert client.post("/api/persona/examples/9/turns", json={"speaker": "A", "text": "x"}).status_code == 404
+    updated = client.put("/api/persona/examples/0/turns/1", json={"speaker": "B", "text": "学了总比没学好·改"}).json()
+    assert updated["examples"][0][1] == {"speaker": "B", "text": "学了总比没学好·改"}
+    assert client.put("/api/persona/examples/0/turns/9", json={"speaker": "A", "text": "x"}).status_code == 404
+    # 删掉第一轮后说话人重新按出现顺序归一：B→A，C→B，A→C
+    deleted = client.delete("/api/persona/examples/0/turns/0").json()
+    assert deleted["examples"][0] == [
+        {"speaker": "A", "text": "学了总比没学好·改"},
+        {"speaker": "B", "text": "需要学一些底层吧"},
+        {"speaker": "B", "text": "不然就成许愿编程了"},
+        {"speaker": "C", "text": "那我先去学学"},
+    ]
+    assert client.delete("/api/persona/examples/0/turns/9").status_code == 404
+
+    # 删掉一段对话的最后一轮，整段对话一起移除
+    single = client.post("/api/persona/examples", json={"text": "只有一轮"}).json()
+    assert single["total"] == 3
+    removed = client.delete("/api/persona/examples/2/turns/0").json()
+    assert removed["total"] == 2
+    assert removed["examples"] == [
+        [
+            {"speaker": "A", "text": "学了总比没学好·改"},
+            {"speaker": "B", "text": "需要学一些底层吧"},
+            {"speaker": "B", "text": "不然就成许愿编程了"},
+            {"speaker": "C", "text": "那我先去学学"},
+        ],
+        [{"speaker": "", "text": "情境：A Ruben：你好"}],
+    ]
+
+    # 整段改、整段删
+    updated = client.put("/api/persona/examples/1", json={"turns": [{"speaker": "A", "text": "第二段·改"}]}).json()
+    assert updated["examples"][1] == [{"speaker": "A", "text": "第二段·改"}]
+    assert client.put("/api/persona/examples/1", json={"turns": removed["examples"][0]}).status_code == 422
+    assert client.put("/api/persona/examples/3", json={"turns": [{"speaker": "A", "text": "x"}]}).status_code == 404
+    assert client.put("/api/persona/examples/-1", json={"turns": [{"speaker": "A", "text": "x"}]}).status_code == 404
     deleted = client.delete("/api/persona/examples/0").json()
-    assert deleted["examples"] == ["第二条·改", "第三条"]
+    assert deleted["examples"] == [[{"speaker": "A", "text": "第二段·改"}]]
     assert client.delete("/api/persona/examples/2").status_code == 404
-    assert load_reply_examples(examples_path, limit=10) == ["第二条·改", "第三条"]
+    assert load_reply_examples(examples_path, limit=10) == [[{"speaker": "A", "text": "第二段·改"}]]
 
 
 def test_persona_examples_settings(client, config, tmp_path, config_path):
@@ -1091,6 +1134,9 @@ def test_persona_examples_require_login(locked_client):
     assert locked_client.post("/api/persona/examples", json={"text": "x"}).status_code == 401
     assert locked_client.put("/api/persona/examples/0", json={"text": "x"}).status_code == 401
     assert locked_client.delete("/api/persona/examples/0").status_code == 401
+    assert locked_client.post("/api/persona/examples/0/turns", json={"speaker": "A", "text": "x"}).status_code == 401
+    assert locked_client.put("/api/persona/examples/0/turns/0", json={"speaker": "A", "text": "x"}).status_code == 401
+    assert locked_client.delete("/api/persona/examples/0/turns/0").status_code == 401
     assert locked_client.put("/api/persona/examples/settings", json={"count": 1}).status_code == 401
 
 

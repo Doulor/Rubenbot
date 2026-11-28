@@ -171,17 +171,44 @@ def test_persona_reply_examples(tmp_path, position):
     soul = tmp_path / "SOUL.md"
     soul.write_text("# 小满", encoding="utf-8")
     examples = tmp_path / "examples.json"
-    examples.write_text(json.dumps([None, {"text": 7}, " ", {"text": "  第一条 "}, "第一条", "第二条", "第三条"]), encoding="utf-8")
+    examples.write_text(json.dumps([
+        None, {"text": 7}, " ", {"text": "  第一条 "}, "第一条",
+        [{"speaker": "小明", "text": "你好"}, {"speaker": "小红", "text": "在呢"}, {"speaker": "小明", "text": "出来玩"}],
+        "第二条", "第三条",
+    ]), encoding="utf-8")
     cfg = Config.from_dict({"persona": {
         "path": str(soul), "examples_path": str(examples), "examples_position": position, "examples_count": 2,
     }})
     persona = load_persona(cfg.persona_path, **cfg.persona_example_options())
-    section = "## 我说话的样子\n- 第一条\n- 第二条"
+    section = "## 我说话的样子\n第一条\n\nA:\n你好\n\nB:\n在呢\n\nA:\n出来玩"
     parts = (section, "# 小满") if position == "before" else ("# 小满", section)
     assert persona.system_prompt() == "\n\n".join(parts) + "\n"
     assert soul.read_text(encoding="utf-8") == persona.text == "# 小满"
     examples.write_text('["改过的示例"]', encoding="utf-8")
     assert "改过的示例" in persona.system_prompt()
+
+
+def test_persona_reply_examples_letter_speakers(tmp_path):
+    """说话人按首次出现顺序归一成 A/B/C；同一个人多次出现用同一字母。"""
+    from rubenbot.persona import load_reply_examples, render_examples_section
+
+    examples = tmp_path / "examples.json"
+    examples.write_text(json.dumps([[
+        {"speaker": "B", "text": "先说的其实是 B"},
+        {"speaker": "A", "text": "后说的 A"},
+        {"speaker": "B", "text": "B 又说一句"},
+        {"speaker": "C", "text": "第三个人"},
+    ]]), encoding="utf-8")
+    conversations = load_reply_examples(examples, limit=5)
+    assert conversations == [[
+        {"speaker": "A", "text": "先说的其实是 B"},
+        {"speaker": "B", "text": "后说的 A"},
+        {"speaker": "A", "text": "B 又说一句"},
+        {"speaker": "C", "text": "第三个人"},
+    ]]
+    assert render_examples_section(conversations) == (
+        "## 我说话的样子\nA:\n先说的其实是 B\n\nB:\n后说的 A\n\nA:\nB 又说一句\n\nC:\n第三个人"
+    )
 
 
 @pytest.mark.parametrize("data", [None, "{", "{}", "[]"])

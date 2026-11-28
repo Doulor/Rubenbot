@@ -179,33 +179,126 @@ class Persona:
         if self.examples_enabled and not (self.multi_file and stage == "planner"):
             examples = load_reply_examples(self.examples_path, limit=self.examples_count)
             if examples:
-                section = "## 我说话的样子\n" + "\n".join(f"- {item}" for item in examples)
+                section = render_examples_section(examples)
                 parts = (section, prompt) if self.examples_position == "before" else (prompt, section)
                 prompt = "\n\n".join(parts)
         return prompt + "\n"
 
 
-def load_reply_examples(path: str | Path | None = DEFAULT_EXAMPLES_PATH, *, limit: int = 5) -> list[str]:
-    """读取示例文件；坏文件或空文件只返回空列表。"""
+# ----------------------------------------------------------------------
+# 说话例子：一例是一段多轮对话，一轮是一句话。
+# JSON 里每例是 turns 列表，每轮 {"speaker": "A", "text": "..."}；
+# 旧的单条字符串仍兼容，读成只有一轮的对话（speaker 为空，渲染时
+# 不加说话人前缀，原样输出）。
+# ----------------------------------------------------------------------
+_MAX_SPEAKER_LEN = 20
+
+
+def _normalize_turn(item: Any) -> dict[str, str] | None:
+    """一轮归一化：压空白；空内容或非字符串丢弃。"""
+    if isinstance(item, dict):
+        raw_text = item.get("text")
+        raw_speaker = item.get("speaker")
+        text = " ".join(raw_text.split()) if isinstance(raw_text, str) else ""
+        speaker = " ".join(raw_speaker.split()) if isinstance(raw_speaker, str) else ""
+    elif isinstance(item, str):
+        text = " ".join(item.split())
+        speaker = ""
+    else:
+        return None
+    if not text:
+        return None
+    return {"speaker": speaker[:_MAX_SPEAKER_LEN], "text": text}
+
+
+def _normalize_conversation(item: Any) -> list[dict[str, str]]:
+    """一例归一化：turns 列表，或单条字符串 / {"text": ...}。"""
+    if isinstance(item, dict) and isinstance(item.get("turns"), list):
+        turns = [_normalize_turn(t) for t in item["turns"]]
+        return [t for t in turns if t]
+    if isinstance(item, list):
+        turns = [_normalize_turn(t) for t in item]
+        return [t for t in turns if t]
+    turn = _normalize_turn(item)
+    return [turn] if turn else []
+
+
+def _letter_for(index: int) -> str:
+    """第 index 个说话人对应的字母：0→A，25→Z，26→AA。"""
+    letters = ""
+    n = index
+    while True:
+        letters = chr(ord("A") + n % 26) + letters
+        n = n // 26 - 1
+        if n < 0:
+            return letters
+
+
+def _letter_speakers(turns: list[dict[str, str]]) -> list[dict[str, str]]:
+    """说话人按首次出现顺序归一成 A/B/C……；空说话人原样保留。"""
+    mapping: dict[str, str] = {}
+    result: list[dict[str, str]] = []
+    for turn in turns:
+        speaker = turn["speaker"]
+        if not speaker:
+            result.append({"speaker": "", "text": turn["text"]})
+            continue
+        if speaker not in mapping:
+            mapping[speaker] = _letter_for(len(mapping))
+        result.append({"speaker": mapping[speaker], "text": turn["text"]})
+    return result
+
+
+def normalize_examples(data: Any) -> list[list[dict[str, str]]]:
+    """把 JSON 原始内容归一成对话列表：说话人按出现顺序成 A/B/C，去重。"""
+    if not isinstance(data, list):
+        return []
+    result: list[list[dict[str, str]]] = []
+    seen: set[tuple[tuple[str, str], ...]] = set()
+    for item in data:
+        turns = _letter_speakers(_normalize_conversation(item))
+        if not turns:
+            continue
+        key = tuple((t["speaker"], t["text"]) for t in turns)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(turns)
+    return result
+
+
+def _render_conversation(turns: list[dict[str, str]]) -> str:
+    """一段对话渲染成用户给的格式：说话人一行，内容下一行，轮次间空行。"""
+    blocks: list[str] = []
+    for turn in turns:
+        if turn["speaker"]:
+            blocks.append(f"{turn['speaker']}:\n{turn['text']}")
+        else:
+            blocks.append(turn["text"])
+    return "\n\n".join(blocks)
+
+
+def render_examples_section(conversations: list[list[dict[str, str]]]) -> str:
+    """说话例子整节；没有对话时返回空串。"""
+    rendered = [_render_conversation(c) for c in conversations if c]
+    if not rendered:
+        return ""
+    return "## 我说话的样子\n" + "\n\n".join(rendered)
+
+
+def load_reply_examples(path: str | Path | None = DEFAULT_EXAMPLES_PATH, *, limit: int = 5) -> list[list[dict[str, str]]]:
+    """读取示例文件，返回多轮对话列表；坏文件或空文件只返回空列表。
+
+    每例是一段对话（turns 列表），说话人已按首次出现顺序归一成
+    A/B/C。旧的单条字符串兼容为只有一轮的对话。
+    """
     if not path or limit <= 0:
         return []
     try:
         data: Any = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return []
-    if not isinstance(data, list):
-        return []
-    result: list[str] = []
-    for item in data:
-        value = item.get("text") if isinstance(item, dict) else item
-        if not isinstance(value, str):
-            continue
-        text = " ".join(value.split())
-        if text and text not in result:
-            result.append(text)
-        if len(result) >= limit:
-            break
-    return result
+    return normalize_examples(data)[:limit]
 
 
 def load_persona(

@@ -1240,7 +1240,9 @@ async function renderLegacyPersona(view, param, entry) {
 }
 
 /**
- * 说话例子：分条增删改 + 生效设置。例子文件每次拼提示词时现读，
+ * 说话例子：一段是一段多轮对话，每轮是一句话。
+ * 说话人用字母表示（A/B/C……，按首次出现顺序）；每段下面能直接
+ * 添加话语，每轮能单独改、删。例子文件每次拼提示词时现读，
  * 改完下一条 bot 回复就生效，无需重启。
  */
 async function examplesNodes() {
@@ -1251,6 +1253,31 @@ async function examplesNodes() {
     actions: [refreshButton],
     body,
   });
+
+  // 字母与序号互转：A=0，B=1，……，Z=25，AA=26
+  const letterFor = (index) => {
+    let letters = "";
+    let n = index;
+    while (true) {
+      letters = String.fromCharCode(65 + (n % 26)) + letters;
+      n = Math.floor(n / 26) - 1;
+      if (n < 0) return letters;
+    }
+  };
+  const letterIndex = (letter) => {
+    let n = 0;
+    for (const ch of letter) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n - 1;
+  };
+  // 一段对话里下一个新说话人的字母（已有字母里最大的往后推一位）
+  const nextSpeaker = (turns) => {
+    let max = -1;
+    for (const turn of turns) {
+      const speaker = (turn.speaker || "").trim();
+      if (/^[A-Z]+$/.test(speaker)) max = Math.max(max, letterIndex(speaker));
+    }
+    return letterFor(max + 1);
+  };
 
   const render = (data) => {
     const enabledBox = h("input", {
@@ -1293,45 +1320,126 @@ async function examplesNodes() {
       "div",
       { class: "examples-settings" },
       h("span", { class: "muted", style: { fontSize: "12.5px" } },
-        `共 ${data.total} 条，前 ${data.active} 条生效${data.enabled ? "" : "（已停用）"}`),
+        `共 ${data.total} 段，前 ${data.active} 段生效${data.enabled ? "" : "（已停用）"}`),
       h("label", {}, enabledBox, "启用"),
       h("label", {}, "生效条数", countInput),
       saveSettings
     );
 
-    const rows = data.examples.map((text, index) => {
-      const input = h("textarea", {
-        class: "textarea example-text",
-        rows: "2",
-        value: text,
-        "aria-label": `第 ${index + 1} 条例子`,
+    const cards = data.examples.map((turns, index) => {
+      const turnRows = turns.map((turn, turnIndex) => {
+        const speakerInput = h("input", {
+          class: "input turn-speaker",
+          value: turn.speaker || "",
+          placeholder: "A",
+          maxlength: "20",
+          "aria-label": `第 ${index + 1} 段第 ${turnIndex + 1} 轮说话人`,
+          spellcheck: "false",
+        });
+        const textInput = h("textarea", {
+          class: "textarea turn-text",
+          rows: "2",
+          value: turn.text,
+          "aria-label": `第 ${index + 1} 段第 ${turnIndex + 1} 轮话语`,
+          spellcheck: "false",
+        });
+        const save = h("button", { class: "btn btn-sm", type: "button", disabled: true }, "保存");
+        const del = h("button", { class: "btn btn-sm btn-danger", type: "button" }, icon("trash"), "删除");
+        const markDirty = () => {
+          save.disabled =
+            speakerInput.value === (turn.speaker || "") && textInput.value === turn.text;
+        };
+        speakerInput.addEventListener("input", markDirty);
+        textInput.addEventListener("input", markDirty);
+        save.addEventListener("click", async () => {
+          if (!textInput.value.trim()) {
+            toast("话语内容不能为空", "error");
+            textInput.focus();
+            return;
+          }
+          save.disabled = true;
+          try {
+            render(await api.put(`/api/persona/examples/${index}/turns/${turnIndex}`, {
+              speaker: speakerInput.value,
+              text: textInput.value,
+            }));
+            toast(`第 ${index + 1} 段第 ${turnIndex + 1} 轮已保存`);
+          } catch (err) {
+            if (err instanceof Unauthorized) return;
+            toast(err.message || "保存失败", "error");
+            save.disabled = false;
+          }
+        });
+        del.addEventListener("click", () => {
+          confirmDialog({
+            title: "删除这轮话语？",
+            message: turns.length === 1
+              ? "这是这段对话里最后一轮，删掉后整段对话都会移除，之后可以重新新增。"
+              : `第 ${index + 1} 段第 ${turnIndex + 1} 轮删掉后就不再放进提示词。`,
+            confirmText: "删除",
+            danger: true,
+            onConfirm: async () => {
+              try {
+                render(await api.del(`/api/persona/examples/${index}/turns/${turnIndex}`));
+                toast("已删除");
+              } catch (err) {
+                if (err instanceof Unauthorized) return;
+                toast(err.message || "删除失败", "error");
+              }
+            },
+          });
+        });
+        return h(
+          "div",
+          { class: "example-turn" },
+          speakerInput,
+          textInput,
+          h("div", { class: "turn-actions" }, save, del)
+        );
+      });
+
+      const addSpeaker = h("input", {
+        class: "input turn-speaker",
+        value: nextSpeaker(turns),
+        placeholder: "A",
+        maxlength: "20",
+        "aria-label": `第 ${index + 1} 段新话语说话人`,
         spellcheck: "false",
       });
-      const save = h("button", { class: "btn btn-sm", type: "button", disabled: true }, "保存");
-      const del = h("button", { class: "btn btn-sm btn-danger", type: "button" }, icon("trash"), "删除");
-      input.addEventListener("input", () => {
-        save.disabled = input.value === text;
+      const addText = h("textarea", {
+        class: "textarea turn-text",
+        rows: "2",
+        placeholder: "写一句新话语…",
+        "aria-label": `第 ${index + 1} 段新话语`,
+        spellcheck: "false",
       });
-      save.addEventListener("click", async () => {
-        if (!input.value.trim()) {
-          toast("例子内容不能为空", "error");
-          input.focus();
+      const addButton = h("button", { class: "btn btn-primary", type: "button" }, icon("plus"), "添加话语");
+      addButton.addEventListener("click", async () => {
+        if (!addText.value.trim()) {
+          toast("先写一句新话语", "error");
+          addText.focus();
           return;
         }
-        save.disabled = true;
+        addButton.disabled = true;
         try {
-          render(await api.put(`/api/persona/examples/${index}`, { text: input.value }));
-          toast(`第 ${index + 1} 条例子已保存`);
+          render(await api.post(`/api/persona/examples/${index}/turns`, {
+            speaker: addSpeaker.value,
+            text: addText.value,
+          }));
+          toast("已添加话语，下一条回复就生效");
         } catch (err) {
           if (err instanceof Unauthorized) return;
-          toast(err.message || "保存失败", "error");
-          save.disabled = false;
+          toast(err.message || "添加失败", "error");
+        } finally {
+          addButton.disabled = false;
         }
       });
-      del.addEventListener("click", () => {
+
+      const delExample = h("button", { class: "btn btn-sm btn-danger", type: "button" }, icon("trash"), "删除整段");
+      delExample.addEventListener("click", () => {
         confirmDialog({
-          title: "删除这条例子？",
-          message: `第 ${index + 1} 条例子删掉后就不再放进提示词，之后可以重新新增。`,
+          title: "删除这段对话？",
+          message: `第 ${index + 1} 段对话删掉后就不再放进提示词，之后可以重新新增。`,
           confirmText: "删除",
           danger: true,
           onConfirm: async () => {
@@ -1345,48 +1453,62 @@ async function examplesNodes() {
           },
         });
       });
+
       return h(
         "div",
-        { class: "example-row" },
-        h("span", { class: "example-num" }, String(index + 1)),
-        input,
-        h("div", { class: "example-actions" }, save, del)
+        { class: "example-card" },
+        h("div", { class: "example-head" },
+          h("span", { class: "example-num" }, String(index + 1)),
+          h("span", { class: "muted", style: { fontSize: "12.5px" } }, `${turns.length} 轮`),
+          delExample),
+        ...turnRows,
+        h("div", { class: "turn-add" }, addSpeaker, addText, addButton)
       );
     });
 
-    const newInput = h("textarea", {
-      class: "textarea",
-      rows: "2",
-      placeholder: "新增一条例子，例如：情境：…… Ruben：……",
-      "aria-label": "新增例子",
+    const newSpeaker = h("input", {
+      class: "input turn-speaker",
+      value: "A",
+      placeholder: "A",
+      maxlength: "20",
+      "aria-label": "新对话第一轮说话人",
       spellcheck: "false",
     });
-    const addButton = h("button", { class: "btn btn-primary", type: "button" }, icon("plus"), "新增例子");
-    addButton.addEventListener("click", async () => {
-      if (!newInput.value.trim()) {
-        toast("先写一条例子内容", "error");
-        newInput.focus();
+    const newText = h("textarea", {
+      class: "textarea turn-text",
+      rows: "2",
+      placeholder: "新增一段对话，先写第一轮，例如：A：还有现在真的还需要古法编程吗",
+      "aria-label": "新增对话第一轮",
+      spellcheck: "false",
+    });
+    const addExampleButton = h("button", { class: "btn btn-primary", type: "button" }, icon("plus"), "新增例子");
+    addExampleButton.addEventListener("click", async () => {
+      if (!newText.value.trim()) {
+        toast("先写一段对话的第一轮", "error");
+        newText.focus();
         return;
       }
-      addButton.disabled = true;
+      addExampleButton.disabled = true;
       try {
-        render(await api.post("/api/persona/examples", { text: newInput.value }));
+        render(await api.post("/api/persona/examples", {
+          turns: [{ speaker: newSpeaker.value, text: newText.value }],
+        }));
         toast("已新增例子，下一条回复就生效");
       } catch (err) {
         if (err instanceof Unauthorized) return;
         toast(err.message || "新增失败", "error");
       } finally {
-        addButton.disabled = false;
+        addExampleButton.disabled = false;
       }
     });
 
     body.replaceChildren(
       settings,
       data.total === 0
-        ? h("p", { class: "muted", style: { margin: "0 0 12px", fontSize: "12.5px" } }, "还没有例子，在下面新增一条。")
+        ? h("p", { class: "muted", style: { margin: "0 0 12px", fontSize: "12.5px" } }, "还没有例子，在下面新增一段对话。")
         : null,
-      ...rows,
-      h("div", { class: "example-add" }, newInput, addButton)
+      ...cards,
+      h("div", { class: "example-add" }, newSpeaker, newText, addExampleButton)
     );
   };
 

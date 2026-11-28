@@ -2755,6 +2755,65 @@ button {
   min-height: 54px;
 }
 
+/* 说话例子：一段对话一张卡，每轮是一句话 */
+.example-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.example-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.example-head .btn-danger {
+  margin-left: auto;
+}
+
+.example-turn {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 8px;
+}
+
+.turn-speaker {
+  flex: none;
+  width: 52px;
+  text-align: center;
+  font-weight: 600;
+}
+
+.turn-text {
+  flex: 1;
+  min-height: 54px;
+}
+
+.turn-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.turn-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.turn-add .textarea {
+  flex: 1;
+  min-height: 54px;
+}
+
 /* ---------------- 登录 ---------------- */
 
 .login {

@@ -80,6 +80,7 @@ from ..persona import (
     load_persona,
     load_persona_parts,
     load_reply_examples,
+    normalize_examples,
     personafile_path,
 )
 from ..plugins.loader import PluginReloadError
@@ -482,11 +483,13 @@ def _apply_persona(state: WebState, text: str, *, name: str = "persona") -> dict
 
 
 # ----------------------------------------------------------------------
-# 说话例子（reply_examples.json）：分条管理
+# 说话例子（reply_examples.json）：分段对话管理
 # ----------------------------------------------------------------------
-# 例子是 JSON 字符串数组；bot 每次拼系统提示词时都现读文件，所以改完
+# 一例是一段多轮对话，每轮 {"speaker": "A", "text": "..."}；说话人按
+# 首次出现顺序归一成 A/B/C。bot 每次拼系统提示词时都现读文件，所以改完
 # 下一条回复就生效，无需重启、不用热加载人格。
 _EXAMPLE_MAX_LEN = 2000
+_EXAMPLE_MAX_TURNS = 100
 _EXAMPLES_READ_LIMIT = 10000
 
 
@@ -494,39 +497,79 @@ def _examples_path(state: WebState) -> Path:
     return Path(state.config.persona_examples_path)
 
 
-def _normalize_example(value: Any) -> str:
+def _normalize_turn_text(value: Any) -> str:
     """与 load_reply_examples 的归一化一致：压空白。"""
     return " ".join(str(value or "").split())
 
 
-def _read_examples(state: WebState) -> list[str]:
-    """读出全部例子；文件缺失/损坏返回空列表。"""
+def _read_examples(state: WebState) -> list[list[dict[str, str]]]:
+    """读出全部例子（对话列表）；文件缺失/损坏返回空列表。"""
     return load_reply_examples(_examples_path(state), limit=_EXAMPLES_READ_LIMIT)
 
 
-def _save_examples(state: WebState, examples: list[str]) -> None:
+def _save_examples(state: WebState, examples: list[list[dict[str, str]]]) -> None:
     """原子写回例子文件：先写临时文件再 rename，避免半截 JSON。"""
     path = _examples_path(state)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
     tmp.write_text(
-        json.dumps(examples, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        json.dumps(normalize_examples(examples), ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
     )
     os.replace(tmp, path)
 
 
-def _require_example_text(value: Any) -> str:
-    text = _normalize_example(value)
+def _require_example_turn(value: Any) -> dict[str, str]:
+    """校验一轮话语：说话人可空（旧单条兼容），内容必填。"""
+    if isinstance(value, str):
+        text = _normalize_turn_text(value)
+        speaker = ""
+    elif isinstance(value, dict):
+        text = _normalize_turn_text(value.get("text"))
+        speaker = _normalize_turn_text(value.get("speaker"))
+    else:
+        raise ApiError(422, "话语格式不对")
     if not text:
-        raise ApiError(422, "例子内容不能为空")
+        raise ApiError(422, "话语内容不能为空")
     if len(text) > _EXAMPLE_MAX_LEN:
-        raise ApiError(422, f"例子太长（最多 {_EXAMPLE_MAX_LEN} 字）")
-    return text
+        raise ApiError(422, f"话语太长（最多 {_EXAMPLE_MAX_LEN} 字）")
+    return {"speaker": speaker, "text": text}
 
 
-def _check_example_index(examples: list[str], index: int) -> None:
+def _require_example_turns(value: Any) -> list[dict[str, str]]:
+    """校验一段对话：turns 列表，或旧的单条 text。"""
+    if isinstance(value, str):
+        return [_require_example_turn(value)]
+    if isinstance(value, dict) and "text" in value and "turns" not in value:
+        return [_require_example_turn(value)]
+    if not isinstance(value, list) or not value:
+        raise ApiError(422, "对话至少要有一轮话语")
+    if len(value) > _EXAMPLE_MAX_TURNS:
+        raise ApiError(422, f"一段对话最多 {_EXAMPLE_MAX_TURNS} 轮")
+    return [_require_example_turn(t) for t in value]
+
+
+def _conversation_key(turns: list[dict[str, str]]) -> tuple[tuple[str, str], ...]:
+    return tuple((t["speaker"], t["text"]) for t in turns)
+
+
+def _require_example_body(body: dict[str, Any]) -> list[dict[str, str]]:
+    """POST/PUT 一例的请求体：{"turns": [...]} 或旧的 {"text": ...}。"""
+    if "turns" in body:
+        return _require_example_turns(body.get("turns"))
+    if "text" in body:
+        return _require_example_turns(body.get("text"))
+    raise ApiError(422, "请提供 turns 或 text")
+
+
+def _check_example_index(examples: list[list[dict[str, str]]], index: int) -> None:
     if index < 0 or index >= len(examples):
         raise ApiError(404, f"没有第 {index + 1} 条例子")
+
+
+def _check_turn_index(turns: list[dict[str, str]], index: int) -> None:
+    if index < 0 or index >= len(turns):
+        raise ApiError(404, f"没有第 {index + 1} 轮话语")
 
 
 def _examples_payload(state: WebState) -> dict[str, Any]:
@@ -1799,11 +1842,11 @@ def create_app(state: WebState):
     async def add_persona_example(request: Request):
         require_session(request)
         body = await _json_body(request)
-        text = _require_example_text(body.get("text"))
+        turns = _require_example_body(body)
         examples = _read_examples(state)
-        if text in examples:
-            raise ApiError(422, "这条例子已经存在")
-        examples.append(text)
+        if _conversation_key(turns) in (_conversation_key(e) for e in examples):
+            raise ApiError(422, "这段对话已经存在")
+        examples.append(turns)
         _save_examples(state, examples)
         logger.info("WebUI 新增说话例子（共 %d 条）", len(examples))
         return _examples_payload(state)
@@ -1836,12 +1879,14 @@ def create_app(state: WebState):
     async def update_persona_example(index: int, request: Request):
         require_session(request)
         body = await _json_body(request)
-        text = _require_example_text(body.get("text"))
+        turns = _require_example_body(body)
         examples = _read_examples(state)
         _check_example_index(examples, index)
-        if text in examples and examples[index] != text:
-            raise ApiError(422, "这条例子已经存在")
-        examples[index] = text
+        if _conversation_key(turns) in (
+            _conversation_key(e) for i, e in enumerate(examples) if i != index
+        ):
+            raise ApiError(422, "这段对话已经存在")
+        examples[index] = turns
         _save_examples(state, examples)
         logger.info("WebUI 修改第 %d 条说话例子", index + 1)
         return _examples_payload(state)
@@ -1854,6 +1899,50 @@ def create_app(state: WebState):
         del examples[index]
         _save_examples(state, examples)
         logger.info("WebUI 删除第 %d 条说话例子（剩余 %d 条）", index + 1, len(examples))
+        return _examples_payload(state)
+
+    # 一段对话里的话语：直接增删改一轮，改完下一条 bot 回复就生效。
+    @app.post("/api/persona/examples/{index}/turns")
+    async def add_persona_example_turn(index: int, request: Request):
+        require_session(request)
+        body = await _json_body(request)
+        turn = _require_example_turn(body)
+        examples = _read_examples(state)
+        _check_example_index(examples, index)
+        if len(examples[index]) >= _EXAMPLE_MAX_TURNS:
+            raise ApiError(422, f"一段对话最多 {_EXAMPLE_MAX_TURNS} 轮")
+        examples[index].append(turn)
+        _save_examples(state, examples)
+        logger.info("WebUI 第 %d 条例子新增一轮话语", index + 1)
+        return _examples_payload(state)
+
+    @app.put("/api/persona/examples/{index}/turns/{turn_index}")
+    async def update_persona_example_turn(index: int, turn_index: int, request: Request):
+        require_session(request)
+        body = await _json_body(request)
+        turn = _require_example_turn(body)
+        examples = _read_examples(state)
+        _check_example_index(examples, index)
+        _check_turn_index(examples[index], turn_index)
+        examples[index][turn_index] = turn
+        _save_examples(state, examples)
+        logger.info("WebUI 修改第 %d 条例子第 %d 轮话语", index + 1, turn_index + 1)
+        return _examples_payload(state)
+
+    @app.delete("/api/persona/examples/{index}/turns/{turn_index}")
+    async def delete_persona_example_turn(index: int, turn_index: int, request: Request):
+        require_session(request)
+        examples = _read_examples(state)
+        _check_example_index(examples, index)
+        _check_turn_index(examples[index], turn_index)
+        del examples[index][turn_index]
+        if not examples[index]:
+            # 最后一轮删掉，这段对话也没了
+            del examples[index]
+            logger.info("WebUI 删除第 %d 条例子最后一轮，整段对话已移除", index + 1)
+        else:
+            logger.info("WebUI 删除第 %d 条例子第 %d 轮话语", index + 1, turn_index + 1)
+        _save_examples(state, examples)
         return _examples_payload(state)
 
     # ------------------------------------------------------------------
