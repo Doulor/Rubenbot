@@ -769,6 +769,9 @@ _DSML_TAG_RE = re.compile(
 # 标签竖线可能是全角、也可能被拆条从中间切断，所以不依赖具体标签形态；
 # 大写 DSML 在正常中文聊天里几乎不会自然出现，按出现即处理。
 _DSML_HINT_RE = re.compile(r"DSML")
+# 模型偶发用 HTML 式换行代替真换行：出站前统一归一成真换行，再走既有断句。
+# 与 qzone 适配器同款写法（那里是单行场景，把换行折成空格）；这里要的是真换行。
+_BR_RE = re.compile(r"<br\s*/?>", re.I)
 _DSML_ATTR_RE = re.compile(r"(\w+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>]+))")
 
 
@@ -905,8 +908,14 @@ def strip_dsml(text: str) -> str:
 
     没有 DSML 痕迹时原样返回；整条只有畸形 DSML 块时返回空串，交给调用方
     走沉默/空回复路径。不抛异常。
+
+    模型偶发写的 ``<br>``（含 ``<br/>``、``<br />``、大小写不限）先归一成
+    真换行，再走既有断句；没有 ``<br>`` 时这一步不改原文。
     """
-    if not text or not _DSML_HINT_RE.search(text):
+    if not text:
+        return text
+    text = _BR_RE.sub("\n", text)
+    if not _DSML_HINT_RE.search(text):
         return text
     _calls, cleaned = parse_dsml_calls(text)
     # 块外孤立的完整标签（如拆条后的 ``</... parameter>``）

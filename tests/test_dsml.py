@@ -105,6 +105,20 @@ def test_normal_text_untouched():
     assert calls == [] and rest == text
 
 
+def test_br_variants_become_real_newlines():
+    # 线上事故（2026-12-01 09:06，QQ 群）：模型把换行写成字面 <br>，原样发进群。
+    # 出站兜底把各种写法统一归一成真换行，再走既有断句。
+    assert strip_dsml("昨天还980再空呢<br>转眼就没忍住<br>仓位在手哪有不手痒的") == (
+        "昨天还980再空呢\n转眼就没忍住\n仓位在手哪有不手痒的"
+    )
+    for variant in ("<br/>", "<br />", "<BR>", "<Br/>", "<bR />"):
+        assert strip_dsml(f"第一行{variant}第二行") == "第一行\n第二行"
+    # 没有 <br> 时原文不动
+    assert strip_dsml("今晚降温，记得加件外套") == "今晚降温，记得加件外套"
+    # 和 DSML 混在一起时：<br> 照常归一，DSML 照常剥除
+    assert strip_dsml("你好<br>" + INCIDENT_5) == "你好"
+
+
 def test_normalize_merges_into_tool_calls_and_cleans_content():
     message = {"role": "assistant", "content": "好的，我查一下" + INCIDENT_5}
     updated = normalize_dsml_message(message)

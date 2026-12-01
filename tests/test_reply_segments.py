@@ -205,6 +205,16 @@ def test_newline_reply_sent_as_multiple_messages(config, store):
     assert bot_texts == ["确实", "不过这也太离谱了"]
 
 
+def test_literal_br_in_draft_is_split_like_real_newlines(config, store):
+    # 线上事故（2026-12-01 09:06）：模型把换行写成字面 <br>，出站兜底先归一
+    # 成真换行，再走既有断句；三段分别发出，群里不再出现 <br> 文本。
+    config.reply.max_segments = 3
+    draft = "昨天还980再空呢<br>转眼就没忍住<br>仓位在手哪有不手痒的"
+    bot, adapter = make_bot(config, store, ScriptedLLM({"chat": [draft]}))
+    asyncio.run(bot.handle_event(private_event()))
+    assert adapter.texts == ["昨天还980再空呢", "转眼就没忍住", "仓位在手哪有不手痒的"]
+
+
 def test_continued_thought_keeps_its_pauses_and_order(config, store):
     # 用一个因果相接的三段样本回放发送链；真实模型是否写得连贯另做对照评估。
     parts = ["我还以为赶得上末班车", "结果跑到门口", "刚好看它开走"]
