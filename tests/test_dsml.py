@@ -134,6 +134,29 @@ def test_clean_reply_patterns_strips_dsml():
     assert "DSML" not in cleaned
 
 
+def test_placeholder_only_reply_is_dropped():
+    # 线上事故（2026-12-01 10:28，QQ 群 1059662053）：raccoon 502 failover 后，
+    # 模型回一张“气死我了”表情图时整句只回了 “[表情]”，当成文字发进群。
+    # 出站清洗把“整句只剩视觉占位符”视同无有效回复。
+    for text in (
+        "[表情]",
+        "[图片]",
+        "[动画表情]",
+        "[表情]。",
+        "[表情]！",
+        "[图片][表情]",
+        "[表情]\n[图片]",
+        "[表情]<br>[图片]",
+    ):
+        assert clean_reply_patterns(text) == "", text
+    # 正文里顺带提到占位符的正常回复不动
+    assert clean_reply_patterns("这张[表情]绝了") == "这张[表情]绝了"
+    assert clean_reply_patterns("[表情]，气死我了") == "[表情]，气死我了"
+    assert clean_reply_patterns("哈哈[图片]") == "哈哈[图片]"
+    # <br> 修复不受影响：含正文的 <br> 仍归一成真换行
+    assert clean_reply_patterns("第一行<br>第二行") == "第一行\n第二行"
+
+
 class _DsmlLLM:
     """chat_with_tools 返回带 DSML 文本调用的假 LLM。"""
 

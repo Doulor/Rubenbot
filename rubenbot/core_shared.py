@@ -108,6 +108,27 @@ def _visual_placeholder(text: str) -> bool:
     return any(token in (text or "") for token in _VISUAL_PLACEHOLDERS)
 
 
+# 占位符后只允许夹杂的收尾标点：整句除占位符外只剩这些时，视同无有效回复。
+_PLACEHOLDER_TAIL_PUNCT = frozenset("。！？!?…~～.．，、；：")
+
+
+def _is_placeholder_only(text: str) -> bool:
+    """整句只剩视觉占位符（允许夹杂空白与句末标点）时视为无有效回复。
+
+    模型偶发会把整句回复只写成一个占位符（如 ``[表情]``），那是它在学
+    上下文里图片占位的写法，不是真的要发表情；直接拦下比发出去好。
+    正文里顺带提到占位符的正常回复（文字 + 占位符）不受影响。
+    """
+    stripped = (text or "").strip()
+    if not stripped or not any(token in stripped for token in _VISUAL_PLACEHOLDERS):
+        return False
+    rest = stripped
+    for token in _VISUAL_PLACEHOLDERS:
+        rest = rest.replace(token, "")
+    rest = rest.strip()
+    return not rest or all(ch in _PLACEHOLDER_TAIL_PUNCT for ch in rest)
+
+
 # 括号动作清理：只删「短、纯中文、命中动作/语气词」的括号内容。
 # 含数字/英文/符号（例如颜文字）、或拿不准的一律保留。
 _ACTION_PAREN_RE = re.compile(r"[（(]([^（）()\n]{1,12})[）)]")
@@ -220,6 +241,10 @@ def clean_reply_patterns(text: str) -> str:
     if "\n\n" in cleaned:
         cleaned = re.sub(r"\n{2,}", "\n", cleaned)
         hits.append("blank_line")
+    # 整句只剩视觉占位符：模型偶发把占位符当回复发出来，直接拦下不发。
+    if _is_placeholder_only(cleaned):
+        cleaned = ""
+        hits.append("visual_placeholder_only")
     for rule in hits:
         logger.info("出站清洗命中规则 %s", rule)
     return cleaned.strip()
@@ -235,6 +260,9 @@ def _strip_segments_actions(segments: list[Segment]) -> list[Segment]:
         text = strip_action_parens(str(segment.data.get("text", "")))
         # 段列表不经过 split_reply 的清洗，DSML 兜底要在这里再做一次
         text = strip_dsml(text)
+        # 整句只剩视觉占位符的文本段同样拦下（与 clean_reply_patterns 一致）
+        if text and _is_placeholder_only(text):
+            continue
         if text:
             cleaned.append(Segment.text(text))
     return cleaned

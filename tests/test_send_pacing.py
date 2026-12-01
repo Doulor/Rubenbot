@@ -156,6 +156,17 @@ def test_send_reply_only_prefix_not_sent(config, store):
     assert store.recent_messages("g1", platform="recording") == []
 
 
+def test_send_reply_placeholder_only_not_sent(config, store):
+    """整句只剩视觉占位符：拦下不发，也不记流水（2026-12-01 10:28 事故）。"""
+    bot, adapter = make_bot(config, store)
+    asyncio.run(bot.send_reply(group_event(), "[表情]"))
+    assert adapter.texts == []
+    assert store.recent_messages("g1", platform="recording") == []
+    # 混合正文的照常发
+    asyncio.run(bot.send_reply(group_event(), "[表情]，气死我了"))
+    assert adapter.texts == ["[表情]，气死我了"]
+
+
 # ----------------------------------------------------------------------
 # 括号动作清理
 # ----------------------------------------------------------------------
