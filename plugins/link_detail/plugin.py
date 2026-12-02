@@ -1,4 +1,4 @@
-"""群内作品详情：确定性读取与回复，不调用模型，也不下载视频。"""
+"""群内作品详情：确定性读取与回复，不调用模型；视频只发直链，不下载。"""
 
 import asyncio
 import base64
@@ -45,7 +45,8 @@ class LinkDetail:
         path = self.ctx.plugin.path / "config.yaml"
         self.configure(yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {})
 
-    async def preview(self, key, link):
+    async def _parse(self, key, link):
+        """提取详情并取回封面字节；失败时返回回执文本与空详情。"""
         read = partial(self.ctx.fetch_public_page, allow_url=partial(allowed, key))
         if key == 'douyin' and self._douyin is not None:
             read = self._douyin.wrap_read(read)
@@ -53,25 +54,64 @@ class LinkDetail:
             # X 依次试镜像、oEmbed、网页三路（镜像单次预算就是 10 秒），
             # 总时限要容得下逐级后备，否则前面的超时会把整次提取掐断。
             async with asyncio.timeout(30 if key == 'x' else 14):
-                detail = await extractor(key).extract(key, link.normalized, read)
-            if detail is not None:
-                detail.url = link.url
-                text = detail.render(NAMES[key])
+                found = await extractor(key).extract(key, link.normalized, read)
+            if found is not None:
+                found.url = link.url
+                text = found.render(NAMES[key])
                 if text:
-                    segments = []
-                    if detail.cover:
+                    cover = None
+                    if found.cover:
                         try:
-                            image = await self.ctx.fetch_public_cover(detail.cover)
-                            segments.append(Segment("image", {"file": "base64://" + base64.b64encode(image).decode("ascii")}))
+                            image = await self.ctx.fetch_public_cover(found.cover)
+                            cover = "base64://" + base64.b64encode(image).decode("ascii")
                         except FetchError:
                             text += "\n（封面抓不到）"
-                    return [*segments, Segment.text(text)]
+                    return text, cover, found
         except (FetchError, TimeoutError):
             pass
         except Exception as exc:
             # 不把网页内容、带签名的地址或外部异常正文贴进群或日志。
             logger.warning("%s 详情提取失败：%s", key, type(exc).__name__)
-        return [Segment.text(f"【{NAMES[key]}】抓不到这条链接的公开详情。\n{link.url}")]
+        return f"【{NAMES[key]}】抓不到这条链接的公开详情。\n{link.url}", None, None
+
+    def _video_url(self, detail):
+        """send_video 开着、且时长在上限内时才返回视频直链；否则不发视频。"""
+        if not self.options.get('send_video'):
+            return ''
+        url = (detail.video or '').strip()
+        if not url:
+            return ''
+        limit = int(self.options.get('send_video_max_minutes') or 0)
+        if limit > 0:
+            seconds = int(detail.duration_seconds or 0)
+            if seconds <= 0 or seconds > limit * 60:
+                return ''
+        return url
+
+    async def _send_forward(self, adapter, event, key, text, cover, detail):
+        """把一次解析的全部内容包成一条合并转发；发不出返回 False。"""
+        try:
+            target = int(event.chat_id)
+        except (TypeError, ValueError):
+            return False
+        call = getattr(adapter, 'call_action', None)
+        if not callable(call):
+            return False
+        name = NAMES[key]
+        uin = str(getattr(adapter, 'self_id', '') or '10000')
+        nodes = [{'type': 'node', 'data': {'name': name, 'uin': uin, 'content': text}}]
+        if cover:
+            nodes.append({'type': 'node', 'data': {'name': name, 'uin': uin,
+                          'content': [{'type': 'image', 'data': {'file': cover}}]}})
+        if video := self._video_url(detail):
+            nodes.append({'type': 'node', 'data': {'name': name, 'uin': uin,
+                          'content': [{'type': 'video', 'data': {'file': video}}]}})
+        try:
+            await call('send_group_forward_msg', {'group_id': target, 'messages': nodes})
+        except Exception as exc:
+            logger.warning('%s 合并转发未送达：%s', key, type(exc).__name__)
+            return False
+        return True
 
     async def deliver(self, adapter, event, key, link):
         token = (event.platform, event.chat_id, link.normalized)
@@ -86,11 +126,20 @@ class LinkDetail:
         sent = False
         try:
             async with self.slots:
-                segments = await self.preview(key, link)
-                if event.platform_msg_id:
-                    segments.insert(0, Segment.reply(event.platform_msg_id))
-                await adapter.send(event.chat_id, segments, chat_type=event.chat_type)
-            sent = True
+                text, cover, detail = await self._parse(key, link)
+                if detail is not None and await self._send_forward(adapter, event, key, text, cover, detail):
+                    sent = True
+                else:
+                    # 转发发不出（适配器不支持、群号非数字、调用失败）就退回引用回复，
+                    # 别把已经解析到的详情丢了。
+                    segments = []
+                    if cover:
+                        segments.append(Segment('image', {'file': cover}))
+                    segments.append(Segment.text(text))
+                    if event.platform_msg_id:
+                        segments.insert(0, Segment.reply(event.platform_msg_id))
+                    await adapter.send(event.chat_id, segments, chat_type=event.chat_type)
+                    sent = True
             if ttl := self.options['cooldown_seconds']:
                 self.recent[token] = time.monotonic() + ttl
                 self.recent.move_to_end(token)

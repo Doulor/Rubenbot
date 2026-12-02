@@ -57,14 +57,22 @@ def setup(config, store, monkeypatch):
     monkeypatch.setattr(PluginContext, 'fetch_public_cover', cover)
     loader = PluginManager(config, store)
     assert [p.name for p in loader.load_all()] == ['link_detail']
-    loader.set_permissions('link_detail', ['read_messages', 'network', 'send_messages'])
+    loader.set_permissions('link_detail', ['read_messages', 'network', 'send_messages', 'capabilities'])
     llm = ScriptedLLM({'fast': ['{"basis":"common","speak":false}']})
     bot = RubenBot(config, store, llm, Persona(name='Ruben', text='测试'), plugins=loader)
     adapter = RecordingAdapter()
+    forwards = []
+
+    async def call_action(name, params=None):
+        forwards.append((name, params))
+        return {}
+
+    adapter.call_action = call_action
     bot.register_adapter(adapter)
     bot.link_service.fetch = common
     return SimpleNamespace(bot=bot, adapter=adapter, reads=reads, images=images, generic=generic,
-                           loader=loader, llm=llm, hook=loader.find_plugin('link_detail').message_hooks[0])
+                           loader=loader, llm=llm, hook=loader.find_plugin('link_detail').message_hooks[0],
+                           forwards=forwards)
 
 
 def test_bili_group_reply_without_mention_and_cooldown(setup):
@@ -210,5 +218,99 @@ def test_manifest_schema_and_defaults(config):
     schema = {f.key: f for f in normalize_schema(manifest.config_schema)}
     platforms = [f for k, f in schema.items() if k.startswith('enable_')]
     assert len(platforms) == 17 and all(f.type == 'bool' and f.default for f in platforms)
-    assert schema['max_links'].max == 3 and not schema['send_video'].default
+    assert schema['max_links'].max == 3 and schema['send_video'].default
+    assert schema['send_video_max_minutes'].default == 10
+    assert schema['send_video_max_minutes'].min == 0 and schema['send_video_max_minutes'].max == 120
     assert manifest.id not in config.plugins.enabled
+
+
+DY_SHORT = 'https://v.douyin.com/K8yA/'
+DY_VIDEO = 'https://www.douyin.com/video/7721'
+DY_SHARE = 'https://www.iesdouyin.com/share/video/7721/'
+
+
+def dy_item(duration_ms, **overrides):
+    item = {'aweme_id': '7721', 'desc': '烟花', 'author': {'nickname': '舞灯'},
+            'create_time': 1764000000,
+            'statistics': {'digg_count': 4799, 'comment_count': 528},
+            'video': {'duration': duration_ms, 'cover': {'url_list': ['https://i.example/cover']},
+                      'play_addr': {'url_list': ['https://v.example/playwm/abc.mp4']}}}
+    item.update(overrides)
+    return item
+
+
+def dy_share_html(item):
+    data = {'loaderData': {'video_(id)/page': {'videoInfoRes': {'item_list': [item]}}}}
+    return f"<script>window._ROUTER_DATA = {json.dumps(data, ensure_ascii=False)};</script>"
+
+
+def _douyin_fakes(setup, monkeypatch, item):
+    """短链与分享页走本地假数据；ttwid 握手不联网，封面直接给字节。"""
+
+    async def page(self, url, *, allow_url, **kwargs):
+        assert allow_url(url)
+        if url == DY_SHORT:
+            return FetchResult(DY_VIDEO, 'text/html', '<title>抖音</title>')
+        if url == DY_SHARE:
+            return FetchResult(url, 'text/html', dy_share_html(item))
+        raise AssertionError(url)
+
+    async def cover(self, url, **kwargs):
+        return b'cover'
+
+    async def fake_ensure(self):
+        return 't1'
+
+    monkeypatch.setattr(PluginContext, 'fetch_public_page', page)
+    monkeypatch.setattr(PluginContext, 'fetch_public_cover', cover)
+    # ttwid 握手不联网：在插件实例自己的会话类上打补丁。
+    monkeypatch.setattr(type(setup.hook.__self__._douyin), 'ensure', fake_ensure)
+
+
+def test_douyin_forward_has_text_cover_and_video_under_cap(setup, monkeypatch):
+    s = setup
+    _douyin_fakes(s, monkeypatch, dy_item(128000))
+    asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
+    assert len(s.forwards) == 1 and not s.adapter.sent
+    name, params = s.forwards[0]
+    assert name == 'send_group_forward_msg' and params['group_id'] == 123456
+    nodes = params['messages']
+    assert len(nodes) == 3
+    assert all(node['type'] == 'node' and node['data']['name'] == '抖音' for node in nodes)
+    assert '烟花' in nodes[0]['data']['content'] and '2:08' in nodes[0]['data']['content']
+    assert nodes[1]['data']['content'] == [{'type': 'image', 'data': {'file': 'base64://Y292ZXI='}}]
+    assert nodes[2]['data']['content'] == [{'type': 'video', 'data': {'file': 'https://v.example/play/abc.mp4'}}]
+
+
+def test_douyin_forward_skips_video_over_cap(setup, monkeypatch):
+    s = setup
+    _douyin_fakes(s, monkeypatch, dy_item(660000))
+    asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
+    assert len(s.forwards) == 1 and not s.adapter.sent
+    nodes = s.forwards[0][1]['messages']
+    assert len(nodes) == 2
+    assert '2:08' not in nodes[0]['data']['content'] and '11:00' in nodes[0]['data']['content']
+    assert all(node['data']['content'][0]['type'] != 'video' for node in nodes[1:])
+
+
+def test_douyin_forward_skips_video_when_disabled(setup, monkeypatch):
+    s = setup
+    assert s.loader.apply_config_change('link_detail', {}, {'send_video': False})[0]
+    _douyin_fakes(s, monkeypatch, dy_item(128000))
+    asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
+    assert len(s.forwards) == 1
+    nodes = s.forwards[0][1]['messages']
+    assert len(nodes) == 2
+    assert all(node['data']['content'][0]['type'] != 'video' for node in nodes[1:])
+
+
+def test_forward_failure_falls_back_to_plain_reply(setup):
+    s = setup
+
+    async def boom(name, params=None):
+        raise RuntimeError('合并转发不可用')
+
+    s.adapter.call_action = boom
+    asyncio.run(s.bot.handle_event(message(BILI, group='123456')))
+    assert len(s.adapter.sent) == 1 and '实录' in s.adapter.texts[0]
+    assert not s.forwards

@@ -70,7 +70,7 @@ _SHELL = re.compile(r'^(?:登录|登陆|请登录|请先登录|扫码登录|安�
                     r'captcha|sign in|log in|login|verify you are human)(?:$|[\s_-]|后|以)', re.I)
 
 
-def detail(*, title='', author='', description='', cover='', duration='', published='', stats=None):
+def detail(*, title='', author='', description='', cover='', duration='', published='', stats=None, video='', duration_seconds=0):
     title, author, desc = text(title), text(author), text(description)
     if not (title or desc) or _SHELL.match(title) or _SHELL.match(desc):
         return None
@@ -81,7 +81,7 @@ def detail(*, title='', author='', description='', cover='', duration='', publis
     if not title:
         title = desc.splitlines()[0][:80]
     return Detail(title=title, author=author, cover=cover, duration=duration, stats=stats or {},
-                  description=desc, published=published)
+                  description=desc, published=published, video=video, duration_seconds=duration_seconds)
 
 
 # 小红书状态偶尔把空值输出为 JS 的 undefined；跳过带引号的字符串，不改正文。

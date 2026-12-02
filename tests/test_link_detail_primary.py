@@ -142,6 +142,22 @@ def test_douyin_short_link_resolves_then_reads_share():
     assert calls == [short, SHARE] and out.title == '烟花'
 
 
+def test_douyin_keeps_play_url_without_watermark_and_duration_seconds():
+    item = {'aweme_id': '7721', 'desc': '烟花', 'author': {'nickname': '舞灯'},
+            'video': {'duration': 128000, 'cover': {'url_list': ['https://i.example/cover']},
+                      'play_addr': {'url_list': ['https://v.example/playwm/abc.mp4']}}}
+    out, _ = run('douyin', DY, {SHARE: dy_page(item)})
+    assert out.video == 'https://v.example/play/abc.mp4'
+    assert out.duration == '2:08' and out.duration_seconds == 128
+
+
+def test_douyin_slides_have_no_video():
+    item = {'aweme_id': '7721', 'desc': '图文', 'author': {'nickname': '舞灯'},
+            'images': [{'url_list': ['https://i.example/1.jpg']}]}
+    out, _ = run('douyin', DY, {SHARE: dy_page(item)})
+    assert out.video == '' and out.duration_seconds == 0
+
+
 def test_douyin_share_http_failure_falls_back_to_direct_page_and_reports_play_count():
     item = {'aweme_id': '7721', 'desc': '日出', 'statistics': {'play_count': 680}}
     out, calls = run('douyin', DY, {SHARE: FetchError('站点返回 HTTP 403'), DY: dy_page(item)})

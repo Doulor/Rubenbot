@@ -3,12 +3,13 @@
   "name": "链接详细解析",
   "version": "1.0.0",
   "author": "RubenBot",
-  "description": "在原群引用回复公开作品的封面和信息，不用 @，不下载视频。",
+  "description": "把公开作品的封面、信息和视频包成一条合并转发，不用 @；视频只发直链，不下载。",
   "min_core_version": "0.1.0",
   "permissions": [
     "read_messages",
     "send_messages",
-    "network"
+    "network",
+    "capabilities"
   ],
   "category": "工具",
   "repository": "https://github.com/Doulor/Rubenbot/tree/main/plugins/link_detail",
@@ -42,9 +43,18 @@
     {
       "key": "send_video",
       "type": "bool",
-      "default": false,
-      "label": "发送视频文件（预留）",
-      "description": "v1 无论开关状态都不下载或发送视频。"
+      "default": true,
+      "label": "发送视频",
+      "description": "时长在上限内时，把视频直链一起发进合并转发；视频本身不下载，只发直链。"
+    },
+    {
+      "key": "send_video_max_minutes",
+      "type": "int",
+      "default": 10,
+      "min": 0,
+      "max": 120,
+      "label": "发送视频的时长上限（分钟）",
+      "description": "超过上限的视频只发封面和文字；0 表示不限时长。"
     },
     {
       "key": "enable_bilibili",

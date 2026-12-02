@@ -502,7 +502,7 @@ def test_enable_real_link_detail_allows_checked_fetch(client, tmp_path, monkeypa
     manager.load_all()
     result = web.post("/api/plugins/link_detail", json={"enabled": True})
     assert result.status_code == 200
-    assert manager.permissions.grants("link_detail") == {"read_messages", "send_messages", "network"}
+    assert manager.permissions.grants("link_detail") == {"read_messages", "send_messages", "network", "capabilities"}
     fetch = AsyncMock()
     monkeypatch.setattr("rubenbot.plugins.loader.public_web.fetch", fetch)
     ctx = PluginContext(manager.plugins["link_detail"], manager)

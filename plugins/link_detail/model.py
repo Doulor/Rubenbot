@@ -13,6 +13,8 @@ class Detail:
     description: str = ""
     published: str = ""
     url: str = ""
+    video: str = ""
+    duration_seconds: int = 0
 
     def render(self, platform: str) -> str | None:
         def clean(value, limit):
