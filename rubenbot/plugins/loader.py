@@ -628,6 +628,7 @@ class PluginContext:
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
         timeout: float = 10.0,
+        json: object = None,
     ) -> httpx.Response:
         """插件通用 HTTP 入口（需 ``network`` 授权），不可信链接请走受检 API。
 
@@ -636,22 +637,30 @@ class PluginContext:
         """
         self._require("network", f"出网请求 {method} {url}")
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            return await client.request(method, url, headers=dict(headers or {}))
+            return await client.request(method, url, headers=dict(headers or {}), json=json)
 
     async def fetch_public_page(
         self, url: str, *, allow_url: Callable[[str], bool] | None = None,
-        timeout: float = 6.0,
+        timeout: float = 6.0, extra_headers: Mapping[str, str] | None = None,
     ) -> public_web.FetchResult:
         """受检读取公网文本（1 MiB、默认共 6 秒）；可用 allow_url 在每跳限制站点。
 
         ``timeout`` 只放宽总耗时（0.1～30 秒），单页字节上限与逐跳安全校验不变；
         出站慢的公开接口（如 fxtwitter）需要更多余量时由插件显式指定。
+        ``extra_headers`` 附加到每一跳的请求头上（覆盖同名默认头），只由调用
+        方对自己认领的站点传，例如抖音匿名 ttwid Cookie；不改安全校验。
         """
         self._require("network", "读取公网网页")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
             timeout = 6.0
         timeout = min(max(float(timeout), 0.1), 30.0)
-        return await public_web.fetch(url, 1 << 20, timeout, allow_url=allow_url, prepare=sites.prepare)
+
+        def _prepare(request_url, _base=sites.prepare, _extra=extra_headers):
+            target, headers = _base(request_url)
+            return target, {**headers, **_extra}
+
+        prepare = _prepare if extra_headers else sites.prepare
+        return await public_web.fetch(url, 1 << 20, timeout, allow_url=allow_url, prepare=prepare)
 
     async def fetch_public_cover(
         self, url: str, *, allow_url: Callable[[str], bool] | None = None,

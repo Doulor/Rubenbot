@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from rubenbot.linkparse.fetch import FetchError
 
+from .douyin import share_url
 from .model import Detail
 from .primary_bili import extract_bili
 from .primary_data import api, clock, counts, date, detail, first, http_failure, obj, seq, states, text
@@ -158,16 +159,23 @@ async def extract(platform: str, url: str, read) -> Detail | None:
     if platform == 'xiaohongshu':
         return _xhs(await html(), ident)
     if platform == 'douyin':
+        # 上游 canonical 路径：先读 iesdouyin 分享页（带 ttwid 才渲染），桌面视频页
+        # 即使带 Cookie 也只回空壳，只能作后备，不能当主路。
+        share = share_url(kind, ident)
         try:
-            result = _douyin(await html(), ident, kind)
+            share_page = await read(share)
+            result = (_douyin(share_page.text, ident, kind)
+                      if share_page and _route(platform, share_page.final_url) == route else None)
         except FetchError as exc:
             if not http_failure(exc):
                 return None
             result = None
-        share = f'https://www.iesdouyin.com/share/{kind}/{ident}/'
-        if result is None and urlsplit(url).hostname not in ('iesdouyin.com', 'www.iesdouyin.com'):
-            fallback = await read(share)
-            if fallback and _route(platform, fallback.final_url) == route:
-                result = _douyin(fallback.text, ident, kind)
+        if result is None:
+            try:
+                result = _douyin(await html(), ident, kind)
+            except FetchError as exc:
+                if not http_failure(exc):
+                    return None
+                result = None
         return result
     return None

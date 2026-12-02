@@ -83,6 +83,17 @@ def test_page_delegates_with_host_limits(ctx, monkeypatch):
     fetch.assert_awaited_once_with(page.final_url, 1 << 20, 6.0, allow_url=policy, prepare=sites.prepare)
 
 
+def test_page_extra_headers_reach_request(ctx, wire, monkeypatch):
+    monkeypatch.setattr(public_web, '_resolve', AsyncMock(return_value='93.184.216.34'))
+    calls = wire(Reply(b'page'))
+    page = asyncio.run(ctx.fetch_public_page(
+        'https://example.com/', extra_headers={'Cookie': 'ttwid=t1', 'User-Agent': 'UA-x'}))
+    assert page.text == 'page'
+    assert len(calls) == 1
+    _, _, _, headers = calls[0]
+    assert headers['Cookie'] == 'ttwid=t1' and headers['User-Agent'] == 'UA-x'
+
+
 @pytest.mark.parametrize(('requested', 'applied'), [(10, 10.0), (60, 30.0), (0, 0.1), ('bad', 6.0)])
 def test_page_custom_timeout_is_clamped(ctx, monkeypatch, requested, applied):
     """插件只能放宽总耗时，且仍落在 0.1～30 秒；字节上限与逐跳校验不变。"""

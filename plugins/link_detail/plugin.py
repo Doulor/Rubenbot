@@ -14,6 +14,7 @@ from rubenbot.decision import BOT_SENDER_ID, is_reply_to_bot
 from rubenbot.linkparse.fetch import FetchError
 from rubenbot.plugins.config_schema import effective_values, normalize_schema, validate_values
 
+from .douyin import DouyinSession, cookie_path_for
 from .routing import NAMES, allowed, extractor, identify, links
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,10 @@ class LinkDetail:
         self.recent = OrderedDict()
         self.pending = {}
         self.slots = asyncio.Semaphore(6)
+        try:
+            self._douyin = DouyinSession(self.ctx.fetch, cookie_path_for(self.ctx.config))
+        except Exception:
+            self._douyin = None
         self.load()
 
     def configure(self, raw):
@@ -42,6 +47,8 @@ class LinkDetail:
 
     async def preview(self, key, link):
         read = partial(self.ctx.fetch_public_page, allow_url=partial(allowed, key))
+        if key == 'douyin' and self._douyin is not None:
+            read = self._douyin.wrap_read(read)
         try:
             # X 依次试镜像、oEmbed、网页三路（镜像单次预算就是 10 秒），
             # 总时限要容得下逐级后备，否则前面的超时会把整次提取掐断。

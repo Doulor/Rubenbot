@@ -125,24 +125,32 @@ def dy_page(*items):
     return page_state('_ROUTER_DATA', data)
 
 
-def test_douyin_follow_public_share_and_match_id_not_first_item():
+def test_douyin_reads_canonical_share_first_and_matches_id_not_first_item():
     item = {'aweme_id': '7721', 'desc': '烟花', 'author': {'nickname': '舞灯'}, 'statistics': {'digg_count': 12},
             'video': {'duration': 45000, 'cover': {'url_list': ['https://i.example/cover']}}}
-    out, calls = run('douyin', DY, {DY: '<title>抖音</title>', SHARE: dy_page(item | {'aweme_id': '5', 'desc': '推荐'}, item)})
-    assert calls == [DY, SHARE]
+    out, calls = run('douyin', DY, {SHARE: dy_page(item | {'aweme_id': '5', 'desc': '推荐'}, item)})
+    assert calls == [SHARE]
     assert (out.title, out.author, out.duration, out.stats) == ('烟花', '舞灯', '0:45', {'点赞': 12})
     assert run('douyin', SHARE, {SHARE: dy_page(item | {'aweme_id': '7720'})})[0] is None
 
 
-def test_douyin_http_failure_can_try_public_share_and_report_play_count():
+def test_douyin_short_link_resolves_then_reads_share():
+    short = 'https://v.douyin.com/K8yA/'
+    item = {'aweme_id': '7721', 'desc': '烟花', 'author': {'nickname': '舞灯'}}
+    page = FetchResult(DY, 'text/html', '<title>抖音</title>')
+    out, calls = run('douyin', short, {short: page, SHARE: dy_page(item)})
+    assert calls == [short, SHARE] and out.title == '烟花'
+
+
+def test_douyin_share_http_failure_falls_back_to_direct_page_and_reports_play_count():
     item = {'aweme_id': '7721', 'desc': '日出', 'statistics': {'play_count': 680}}
-    out, calls = run('douyin', DY, {DY: FetchError('站点返回 HTTP 403'), SHARE: dy_page(item)})
-    assert calls == [DY, SHARE] and out.stats == {'播放': 680}
+    out, calls = run('douyin', DY, {SHARE: FetchError('站点返回 HTTP 403'), DY: dy_page(item)})
+    assert calls == [SHARE, DY] and out.stats == {'播放': 680}
 
 
 @pytest.mark.parametrize('error', ['站点策略拒绝目标链接', '目标不是公网单播地址', '正文过大', '链接抓取超时'])
 def test_no_fallback_after_transport_or_security_failure(error):
-    for key, url, first_url in [('douyin', DY, DY), ('bilibili', VIDEO, VIEW)]:
+    for key, url, first_url in [('douyin', DY, SHARE), ('bilibili', VIDEO, VIEW)]:
         assert run(key, url, {first_url: FetchError(error)}) == (None, [first_url])
 
 
@@ -150,9 +158,9 @@ def test_douyin_accepts_encoded_desktop_state_and_refuses_login_redirect():
     item = {'awemeId': '7721', 'desc': '雨景', 'author': {'nickname': '雨燕'}}
     state = quote(json.dumps({'17': {'aweme': {'detail': item}}}))
     page = f'<script id="RENDER_DATA" type="application/json">{state}</script>'
-    assert run('douyin', DY, {DY: page})[0].title == '雨景'
+    assert run('douyin', DY, {SHARE: '<title>抖音</title>', DY: page})[0].title == '雨景'
     for bad in (FetchResult('https://www.douyin.com/login', 'text/html', page), '<title>登录 - 抖音</title>' + page):
-        assert run('douyin', DY, {DY: bad, SHARE: bad})[0] is None
+        assert run('douyin', DY, {SHARE: bad, DY: bad})[0] is None
 
 
 def test_xhs_uses_target_map_key_and_preserves_undefined_in_strings():
