@@ -186,7 +186,8 @@ _WALL = re.compile(r'^(?:请(?:先)?登录(?:后|以|查看|继续)|登录后(?:
                    r'log in to (?:continue|view)|please enable javascript)', re.I)
 
 
-def detail(title, *, author=None, cover=None, duration='', stats=None, description=None, published=None):
+def detail(title, *, author=None, cover=None, duration='', stats=None, description=None, published=None,
+           video='', duration_seconds=0):
     title, author, description = text(title), text(author), text(description)
     if _WALL.match(title) or _WALL.match(description):
         return None
@@ -202,4 +203,4 @@ def detail(title, *, author=None, cover=None, duration='', stats=None, descripti
     if not title or not any((author, cover, duration, stats, description, published)):
         return None
     return Detail(title=title, author=author, cover=cover, duration=duration, stats=stats or {},
-                  description=description, published=published)
+                  description=description, published=published, video=video, duration_seconds=duration_seconds)

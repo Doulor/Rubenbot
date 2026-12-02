@@ -142,6 +142,16 @@ def test_kuaishou_desktop_photo_joins_own_author():
     assert (card.title, card.author) == ('黄昏', '作者')
 
 
+def test_kuaishou_mobile_photo_keeps_video_and_duration_seconds():
+    body = script('INIT_STATE', {'abc': {'result': 1, 'photo': {
+        'photoId': '3xy', 'caption': '海边散步', 'userName': '海螺', 'duration': 116533,
+        'coverUrls': [{'url': 'https://img.example/1.jpg'}],
+        'mainMvUrls': [{'url': 'https://video.example/1.mp4'}]}}}, True)
+    card, _ = run('kuaishou', 'https://v.m.chenzhongtech.com/fw/photo/3xy', body)
+    assert card.video == 'https://video.example/1.mp4' and card.duration_seconds == 116
+    assert card.duration == '1:56'
+
+
 @pytest.mark.parametrize('direct_author', [True, False], ids=['photo', 'linked-detail'])
 def test_kuaishou_short_link_detail_photo(direct_author):
     ident = '3xrxw85zqdjizmy'
@@ -150,7 +160,8 @@ def test_kuaishou_short_link_detail_photo(direct_author):
     caption = '什么样的女生城府深？ #原创动画 #情感 #恋爱 #爱情'
     cover = 'https://p23.a.yximgs.com/upic/2026/11/24/17/cover.jpg'
     photo = {'id': ident, 'caption': caption, 'duration': 227720, 'likeCount': 2453,
-             'viewCount': '3.5万', 'coverUrl': cover, 'timestamp': 1795514845361}
+             'viewCount': '3.5万', 'coverUrl': cover, 'timestamp': 1795514845361,
+             'mainMvUrls': [{'url': 'https://video.example/2.mp4'}]}
     cache = {'推荐详情': {'photo': {'__ref': 'VisionVideoDetailPhoto:other'}, 'author': {'__ref': 'User:other'}},
              'User:other': {'name': '推荐作者'}, photo_ref: photo, author_ref: {'name': '动画作者'}}
     if direct_author:
@@ -162,6 +173,7 @@ def test_kuaishou_short_link_detail_photo(direct_author):
                      landing=f'https://www.kuaishou.com/short-video/{ident}')
     assert seen == [short] and card is not None
     assert (card.title, card.author, card.duration, card.cover) == (caption, '动画作者', '3:47', cover)
+    assert card.video == 'https://video.example/2.mp4' and card.duration_seconds == 227
     assert card.stats == {'点赞': 2453, '播放': '3.5万'}
 
 

@@ -40,7 +40,8 @@ def _kuaishou(page, ident):
         covers = seq(photo.get('coverUrls'))
         return detail(photo.get('caption'), author=photo.get('userName'),
                       cover=field(covers[0], 'url') if covers else '', duration=clock(photo.get('duration'), 1000),
-                      stats=stats(photo, 点赞='likeCount', 播放='viewCount'), published=photo.get('timestamp'))
+                      stats=stats(photo, 点赞='likeCount', 播放='viewCount'), published=photo.get('timestamp'),
+                      video=_mv_url(photo), duration_seconds=_duration_seconds(photo))
     # 桌面页把 GraphQL 的短视频详情和用户分别存在 Apollo 归一化缓存里。
     cache = obj(field(page.variable('__APOLLO_STATE__'), 'defaultClient'))
     for photo_ref in (f'VisionVideoDetailPhoto:{ident}', f'VisionVideoPhoto:{ident}'):
@@ -55,8 +56,21 @@ def _kuaishou(page, ident):
         author = obj(cache.get(text(author_ref)))
         return detail(photo.get('caption'), author=author.get('name'), cover=photo.get('coverUrl'),
                       duration=clock(photo.get('duration'), 1000), published=photo.get('timestamp'),
-                      stats=stats(photo, 点赞='likeCount', 播放='viewCount'))
+                      stats=stats(photo, 点赞='likeCount', 播放='viewCount'),
+                      video=_mv_url(photo), duration_seconds=_duration_seconds(photo))
     return None
+
+
+def _mv_url(photo):
+    """快手视频直链在 mainMvUrls 首条；没有就不发视频。"""
+    mv = seq(photo.get('mainMvUrls'))
+    return field(mv[0], 'url') if mv else ''
+
+
+def _duration_seconds(photo):
+    """duration 是毫秒；取不到或非正数时返回 0（不发视频）。"""
+    duration = photo.get('duration')
+    return int(duration) // 1000 if type(duration) is int and duration > 0 else 0
 
 
 def _instagram(page, ident):
