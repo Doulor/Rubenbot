@@ -1275,6 +1275,90 @@ class ComputerConfig:
         return cls(**raw)
 
 
+def normalize_access_ids(value: Any) -> list[str]:
+    """号码列表归一化：只接受 str/int，非空、去空白、去重。
+
+    与 :func:`normalize_muted_senders` 同口径：YAML 里没加引号的纯数字
+    账号也认。无效时抛 ValueError，由调用方决定是严格报错还是回落默认。
+    """
+    if not isinstance(value, list) or any(
+        type(item) not in (str, int) or not str(item).strip() for item in value
+    ):
+        raise ValueError("应为号码的列表")
+    return list(dict.fromkeys(str(item).strip() for item in value))
+
+
+@dataclass
+class AccessList:
+    """黑/白名单里的一张表：按人（QQ 号）与按群（群号）分别列。"""
+
+    users: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+
+
+@dataclass
+class AccessConfig:
+    """收消息的黑白名单：先看黑名单，再看白名单。
+
+    - 私聊看发消息人的 QQ 号；群聊看群号，也看群里发消息人的 QQ 号。
+    - 发消息的人或所在的群在 blacklist 里 → 直接忽略，不回应。
+    - whitelist 任一张表非空即启用：人或群都不在里面 → 也忽略。
+    - 两边都有以 blacklist 为准；两张表都空时行为与没配一样（全放行）。
+    - 本地 Console 调试通道不走这张表，避免白名单把自己锁在外面。
+    """
+
+    whitelist: AccessList = field(default_factory=AccessList)
+    blacklist: AccessList = field(default_factory=AccessList)
+
+    @classmethod
+    def parse(cls, raw: Any) -> "AccessConfig":
+        """宽松解析：写错的表回落成空表并记 warning，不让配置问题挡住启动。"""
+        if not isinstance(raw, dict):
+            if raw is not None:
+                logger.warning("忽略无效 access，应为对象")
+            return cls()
+        whitelist = cls._parse_table(raw.get("whitelist"), "access.whitelist")
+        blacklist = cls._parse_table(raw.get("blacklist"), "access.blacklist")
+        return cls(whitelist=whitelist, blacklist=blacklist)
+
+    @staticmethod
+    def _parse_table(raw: Any, path: str) -> AccessList:
+        if not isinstance(raw, dict):
+            if raw is not None:
+                logger.warning("忽略无效 %s，应为对象", path)
+            return AccessList()
+        table = AccessList()
+        for key in ("users", "groups"):
+            value = raw.get(key)
+            if value is None:
+                continue
+            try:
+                setattr(table, key, normalize_access_ids(value))
+            except ValueError:
+                logger.warning("忽略无效 %s.%s，应为号码列表", path, key)
+        return table
+
+    def block_reason(
+        self, platform: str, chat_type: str, chat_id: str, sender_id: str
+    ) -> str | None:
+        """这条消息是否被名单拦下；返回拦截原因或 None（放行）。"""
+        if platform == "console":
+            return None
+        sender = str(sender_id or "").strip()
+        group = str(chat_id or "").strip() if chat_type == "group" else ""
+        if sender and sender in self.blacklist.users:
+            return "blacklisted_user"
+        if group and group in self.blacklist.groups:
+            return "blacklisted_group"
+        if self.whitelist.users or self.whitelist.groups:
+            if sender and sender in self.whitelist.users:
+                return None
+            if group and group in self.whitelist.groups:
+                return None
+            return "not_whitelisted"
+        return None
+
+
 @dataclass
 class Config:
     llm: LLMConfig = field(default_factory=LLMConfig)
@@ -1296,6 +1380,8 @@ class Config:
     gateway: GatewayConfig = field(default_factory=GatewayConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
     computer: ComputerConfig = field(default_factory=ComputerConfig)
+    # 收消息的黑白名单：按 QQ 号 / 群号过滤，见 AccessConfig
+    access: AccessConfig = field(default_factory=AccessConfig)
     # 链接理解（core 感知层）：任何 http(s) 链接都尝试读取，不再是插件
     link: LinkConfig = field(default_factory=LinkConfig)
     persona_path: str = "data/SOUL.md"
@@ -1391,7 +1477,7 @@ class Config:
             raise ValueError("配置的顶层必须是键值对（YAML mapping）")
         # 授权标识必须是字面值；不能把环境里的密钥展开到白名单并由设置页回显。
         # 模型目录中的名称会回显给 WebUI，只展开连接字段，池引用保持字面值。
-        expanded = {key: value if key in ("computer", "llm") else _expand_env(value) for key, value in data.items()}
+        expanded = {key: value if key in ("computer", "llm", "access") else _expand_env(value) for key, value in data.items()}
         llm = data.get("llm")
         if isinstance(llm, dict):
             section = {k: v if k in ("providers", "role_pools") else _expand_env(v) for k, v in llm.items()}
@@ -1473,6 +1559,7 @@ class Config:
             gateway=gateway,
             mcp=_load_mcp(data.get("mcp")),
             computer=ComputerConfig.parse(data.get("computer", {})),
+            access=AccessConfig.parse(data.get("access")),
             link=LinkConfig.parse(data.get("link")),
             **basics,
         )

@@ -60,7 +60,8 @@ from .verification import WebReply
 
 # 护栏拦截原因（写进 decision_log 的 factors.guard，便于统计）
 _GUARD_REASONS = frozenset({"min_interval", "refractory", "proactive_window", "muted_sender",
-                            "fatigue_triggered", "fatigue_cooldown", "addressing_elsewhere"})
+                            "fatigue_triggered", "fatigue_cooldown", "addressing_elsewhere",
+                            "blacklisted_user", "blacklisted_group", "not_whitelisted"})
 
 # ---- 表达决策书 ----
 # 第一段用快速模型；没配 fast 时由 LLMConfig.model_for 沿回退链落到 chat
@@ -199,7 +200,13 @@ class VerdictMixin:
                 self._flights.pop(round_.key, None)
 
     def _source_blocked(self, event: MessageEvent, now: float) -> bool:
-        reason = self.decision_engine.source_guard(event, now)
+        # 黑白名单先于静音名单与疲劳刹车：名单拦下的是「来源」本身，不进
+        # 流水、不进合批、不唤醒插件；reason 写进 decision_log 可查。
+        reason = self.config.access.block_reason(
+            event.platform, event.chat_type, event.chat_id, event.sender_id
+        )
+        if reason is None:
+            reason = self.decision_engine.source_guard(event, now)
         if reason is None:
             return False
         decision = ReplyDecision(False, reason=reason)

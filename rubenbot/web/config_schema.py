@@ -27,7 +27,7 @@ from ..config import (
     COMPUTER_LIMITS, DEFAULT_MODEL_STRATEGY, MODEL_STRATEGIES, SEARCH_PROVIDERS,
     STT_PROVIDERS, TTS_MODES, TTS_PROVIDERS,
     ComputerConfig, Config, LLMConfig, MCPConfig, MCPServerConfig, PrivacyConfig,
-    _expand_env, normalize_muted_senders,
+    _expand_env, normalize_access_ids, normalize_muted_senders,
 )
 from ..decision import parse_quiet_hours
 from ..linkparse.settings import DELIVERIES, MODES
@@ -136,6 +136,7 @@ _SETTINGS_PAGE_RULES: tuple[tuple[str, str], ...] = (
     # 聊天：上下文、入站去重、说话时机（合批与开口护栏）
     ("chat", "chat"),
     ("decision", "chat"),
+    ("access", "chat"),
     ("memory", "memory"),
     ("privacy", "memory"),
     ("emotion", "emotion"),
@@ -310,6 +311,7 @@ def structured_config(config: Config) -> dict[str, Any]:
         "reply": asdict(config.reply),
         "attention": asdict(config.attention),
         "decision": decision,
+        "access": asdict(config.access),
         "reminder": asdict(config.reminder),
         "proactive": {
             **asdict(config.proactive),
@@ -1074,6 +1076,27 @@ def _validate_decision(section: dict[str, Any], v: _Validator) -> dict[str, Any]
     return out
 
 
+def _validate_access(section: dict[str, Any], v: _Validator) -> dict[str, Any]:
+    """黑白名单：两张表各有 users（QQ 号）与 groups（群号）两列。"""
+    out: dict[str, Any] = {}
+    for table in ("whitelist", "blacklist"):
+        if table not in section:
+            continue
+        raw = section[table]
+        if not isinstance(raw, dict):
+            v.fail(f"access.{table}", "应为对象")
+            continue
+        cleaned: dict[str, Any] = {}
+        for key in ("users", "groups"):
+            if key in raw:
+                try:
+                    cleaned[key] = normalize_access_ids(raw[key])
+                except ValueError as exc:
+                    v.fail(f"access.{table}.{key}", str(exc))
+        out[table] = cleaned
+    return out
+
+
 def _validate_reminder(section: dict[str, Any], v: _Validator) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "enabled" in section:
@@ -1422,6 +1445,9 @@ def validate_structured(payload: dict[str, Any]) -> dict[str, Any]:
     decision = _section(payload, "decision", v)
     if decision is not None:
         update["decision"] = _validate_decision(decision, v)
+    access = _section(payload, "access", v)
+    if access is not None:
+        update["access"] = _validate_access(access, v)
     reminder = _section(payload, "reminder", v)
     if reminder is not None:
         update["reminder"] = _validate_reminder(reminder, v)
