@@ -26,6 +26,14 @@
 ``<...DSML... calls>`` 的标签块，竖线可能是全角）解析回与结构化调用相同
 的内部表示；解析失败只剥除文本并记 warning，绝不抛异常打断正常聊天。
 出站前再用 :func:`strip_dsml` 兜底剥除残留片段。
+
+参数自适应：上游以 400 拒绝请求参数时，先按错误点名的参数去掉或改值
+（temperature 必须是 1 就置 1；max_tokens 被拒就换成 max_completion_tokens），
+同一模型上重试；错误没点名参数时按 temperature → top_p →
+frequency_penalty → presence_penalty 的固定顺序逐个去掉采样类参数重试，
+单次调用最多 3 次；成功后按 (provider, model) 记在内存里（与 ``_no_tools``
+同一模式，重启重置），下次调用一开始就不发这些参数；全部试完还 400 就
+抛最初的错误，不切模型池。实现里不写任何提供商或模型名特例。
 """
 
 from __future__ import annotations
@@ -78,6 +86,31 @@ def _private_http_logs():
 RETRYABLE_STATUS = frozenset({408, 429})
 # 指数退避间隔（秒）：最多重试 2 次 → 1s / 3s；次数更多时按 2 倍继续
 RETRY_DELAYS: tuple[float, ...] = (1.0, 3.0)
+
+# 参数自适应：上游以 400 拒绝某个请求参数时，按固定顺序逐个去掉采样类
+# 参数重试。顺序与渠道、模型无关：temperature → top_p → frequency_penalty
+# → presence_penalty。response_format 不在匿名序列里（json_mode 语义会变），
+# 只有错误明确点名它时才去掉。
+_PARAM_ADAPT_ORDER: tuple[str, ...] = (
+    "temperature", "top_p", "frequency_penalty", "presence_penalty",
+)
+# 能靠「去掉 / 改值 / 换名」自适应的参数；错误点名其它参数（如 model、
+# messages）时不瞎试，直接按原错误失败。
+_ADAPTABLE_PARAMS = frozenset({
+    "temperature", "top_p", "frequency_penalty", "presence_penalty",
+    "max_tokens", "max_completion_tokens", "response_format",
+})
+# 单次调用里参数自适应重试的上限（不含首次尝试），防无限循环。
+_MAX_PARAM_ADAPTATIONS = 3
+
+
+def _parse_number(text: str) -> int | float:
+    """把错误里 "must be 1" 这类数字读成 int/float；读不出时返回 1。"""
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return 1
+    return int(value) if value.is_integer() else value
 
 
 @dataclass
@@ -260,6 +293,12 @@ class LLMClient:
         # 旧配置保留整端点的探测语义；新配置只记住实际拒绝工具的提供商模型。
         self._tools_unsupported = False
         self._no_tools: set[tuple[str, str]] = set()
+        # 上游参数自适应：按 (provider, model) 记住已确认不支持的参数处理
+        #（去掉 / 置指定值 / 换名），只放内存，重启/重建客户端后从头开始
+        #（与 _no_tools 同一模式，不写配置文件）。
+        # 值形如 {"temperature": ("drop", None)} / {"temperature": ("set", 1)} /
+        # {"max_tokens": ("rename", "max_completion_tokens")}。
+        self._param_adaptations: dict[tuple[str, str], dict[str, tuple[str, Any]]] = {}
         # 轮询策略的调用计数：只放内存，重启/重建客户端后从头开始（规格允许）
         self._round_robin: dict[str, int] = {}
 
@@ -558,6 +597,169 @@ class LLMClient:
             start = random.randrange(len(models))
         return models[start:] + models[:start]
 
+    @staticmethod
+    def _apply_param_action(body: dict[str, Any], param: str, action: tuple[str, Any]) -> None:
+        """把一次参数自适应动作应用到请求体上（原地改）。"""
+        kind, value = action
+        if kind == "drop":
+            body.pop(param, None)
+        elif kind == "set":
+            if param in body:
+                body[param] = value
+        elif kind == "rename":
+            if param in body:
+                body[value] = body.pop(param)
+
+    def _apply_param_adaptations(self, target: ModelTarget, body: dict[str, Any]) -> None:
+        """发请求前先应用已记住的自适应：不再白白撞一次 400。"""
+        adaptations = self._param_adaptations.get((target.provider, target.model))
+        if not adaptations:
+            return
+        for param, action in adaptations.items():
+            self._apply_param_action(body, param, action)
+
+    def _remember_param_adaptations(
+        self,
+        target: ModelTarget,
+        named: list[tuple[str, tuple[str, Any]]],
+        last_anonymous: tuple[str, tuple[str, Any]] | None,
+    ) -> None:
+        """记住一次成功调用里证实的参数处理。
+
+        点名错误给出的处理逐条记；匿名 400 只记最后一步（去掉它才成功的那
+        个参数）——前面几步只证明了「单去它们不够」，不能断定它们也被拒。
+        """
+        key = (target.provider, target.model)
+        store = self._param_adaptations.setdefault(key, {})
+        for param, action in named:
+            store[param] = action
+        if last_anonymous is not None:
+            param, action = last_anonymous
+            store[param] = action
+        if store:
+            logger.info(
+                "模型 %s / %s 参数自适应已记住：%s",
+                target.provider, target.model,
+                ", ".join(f"{param}={action[0]}" for param, action in store.items()),
+            )
+
+    @staticmethod
+    def _param_action_for_named(param: str, message: str) -> tuple[str, Any]:
+        """错误点名某个参数时，决定怎么改它。"""
+        if param == "max_tokens":
+            # 新版 OpenAI 模型只认 max_completion_tokens；老端点反之。
+            return ("rename", "max_completion_tokens")
+        if param == "max_completion_tokens":
+            return ("rename", "max_tokens")
+        if param in ("temperature", "top_p", "frequency_penalty", "presence_penalty"):
+            match = re.search(r"must be\s+(?:exactly\s+)?(-?\d+(?:\.\d+)?)", message, re.IGNORECASE)
+            if match:
+                return ("set", _parse_number(match.group(1)))
+        return ("drop", None)
+
+    @staticmethod
+    def _error_param_and_message(data: Any, raw_text: str) -> tuple[str | None, str]:
+        """从 400 错误里取 OpenAI 风格的 error.param 与 message。"""
+        message = ""
+        param_field: str | None = None
+        if isinstance(data, dict):
+            error = data.get("error")
+            if isinstance(error, dict):
+                raw_param = error.get("param")
+                if isinstance(raw_param, str) and raw_param.strip():
+                    param_field = raw_param.strip().lower()
+                raw_message = error.get("message")
+                if isinstance(raw_message, str):
+                    message = raw_message
+            elif isinstance(error, str):
+                message = error
+        if not message:
+            message = (raw_text or "")[:4000]
+        return param_field, message
+
+    @staticmethod
+    def _is_non_param_400(data: Any, raw_text: str) -> bool:
+        """400 是否已明确与请求参数无关：点名了不可自适应的参数，或消息说明
+        是模型不存在、key 无效、上下文超限这类原因。这类错误不瞎试，直接失败。
+        """
+        param_field, message = LLMClient._error_param_and_message(data, raw_text)
+        if param_field is not None and param_field not in _ADAPTABLE_PARAMS:
+            return True
+        lowered = message.lower()
+        if "model" in lowered and any(
+            phrase in lowered
+            for phrase in (
+                "does not exist", "doesn't exist", "not found", "unknown model",
+                "no such model", "invalid model",
+            )
+        ):
+            return True
+        return any(phrase in lowered for phrase in (
+            "invalid api key", "incorrect api key", "authentication failed",
+            "context length", "maximum context",
+        ))
+
+    @staticmethod
+    def _parse_param_error(data: Any, raw_text: str) -> tuple[str, tuple[str, Any]] | None:
+        """从 400 错误里解析被拒的参数与处理方式；解析不出返回 None。
+
+        只认 OpenAI 风格的 error.param 与消息里点名的参数。
+        """
+        param_field, message = LLMClient._error_param_and_message(data, raw_text)
+        haystack = message
+        if param_field is not None:
+            if param_field in _ADAPTABLE_PARAMS:
+                return param_field, LLMClient._param_action_for_named(param_field, message)
+            return None  # 点名了别的参数：不是采样/格式问题，不瞎试
+        # "'temperature' must be 1" / "Unsupported value: 'temperature' must be 1"
+        match = re.search(
+            r"['\"]?([a-z_][a-z0-9_]*)['\"]?\s+must be\s+(?:exactly\s+)?(-?\d+(?:\.\d+)?)",
+            haystack, re.IGNORECASE,
+        )
+        if match and match.group(1).lower() in _ADAPTABLE_PARAMS:
+            param = match.group(1).lower()
+            return param, LLMClient._param_action_for_named(param, match.group(0))
+        # "'temperature' is not supported" / "unsupported parameter: temperature"
+        for pattern in (
+            r"['\"]([a-z_][a-z0-9_]*)['\"]\s+(?:is\s+)?not supported",
+            r"(?:unknown|unsupported|invalid)\s+parameter:?\s*['\"]?([a-z_][a-z0-9_]*)",
+            r"parameter\s+['\"]([a-z_][a-z0-9_]*)['\"]\s+(?:is\s+)?(?:not supported|unsupported|unknown)",
+        ):
+            match = re.search(pattern, haystack, re.IGNORECASE)
+            if match and match.group(1).lower() in _ADAPTABLE_PARAMS:
+                param = match.group(1).lower()
+                return param, LLMClient._param_action_for_named(param, match.group(0))
+        return None
+
+    def _adapt_body_for_400(
+        self, target: ModelTarget, body: dict[str, Any], data: Any, raw_text: str,
+    ) -> tuple[dict[str, Any], tuple[str, tuple[str, Any]], bool] | None:
+        """400 时尝试把请求体改成上游能接受的样子。
+
+        返回 (新请求体, 本步学到的 (参数, 动作), 是否点名错误)；无法适配时
+        返回 None。点名错误优先于匿名序列；已确认与参数无关的 400 与含
+        工具字样的匿名 400 不在这里瞎试，留给原有路径处理。
+        """
+        if self._is_non_param_400(data, raw_text):
+            return None
+        parsed = self._parse_param_error(data, raw_text)
+        if parsed is not None:
+            param, action = parsed
+            if param not in body:
+                return None
+            new_body = dict(body)
+            self._apply_param_action(new_body, param, action)
+            return new_body, (param, action), True
+        lowered = (raw_text or "")[:4000].lower()
+        if "tool" in lowered or "function" in lowered:
+            return None
+        for param in _PARAM_ADAPT_ORDER:
+            if param in body:
+                new_body = dict(body)
+                del new_body[param]
+                return new_body, (param, ("drop", None)), False
+        return None
+
     async def _call_single(
         self,
         target: ModelTarget,
@@ -573,13 +775,30 @@ class LLMClient:
 
         ``allow_tool_unsupported`` 为 True 时把「不支持工具」的 4xx 转成
         :class:`ToolUnsupported` 并记住，后续不再白试。
+
+        参数自适应：上游以 400 拒绝请求时，先看错误是否点名了某个参数
+        （``error.param`` 或消息里的参数名），点名了就去掉它或按错误要求
+        改值（temperature 必须是 1 就置 1；max_tokens 被拒就换成
+        max_completion_tokens），同一模型上重试；错误没点名参数时，按
+        temperature → top_p → frequency_penalty → presence_penalty 的固定
+        顺序逐个去掉采样类参数重试。单次调用里自适应重试最多 3 次，成功后
+        把证实的处理按 (provider, model) 记在内存里（与 ``_no_tools`` 同一
+        模式），下次调用一开始就不发这些参数；全部试完还 400 就抛最初的
+        400，不掩盖真实原因。400 不走模型池降级。
         """
         model = target.model
         client = await self._get_client(target)
         body = {**payload, "model": model}
+        self._apply_param_adaptations(target, body)
         retries = self.config.max_retries if retries is None else retries
         last_error: Exception | None = None
-        for attempt in range(retries + 1):
+        # 自适应序列里第一次的 400：全部试完还失败时抛它，不掩盖真实原因。
+        original_400: LLMResponseError | None = None
+        named_adaptations: list[tuple[str, tuple[str, Any]]] = []
+        last_anonymous: tuple[str, tuple[str, Any]] | None = None
+        attempt = 0
+        adaptive = 0
+        while True:
             denial = self.budget.denial(task)
             if denial is not None:
                 # 已熔断：不再发起新请求，也不按 max_retries 继续烧
@@ -609,6 +828,24 @@ class LLMClient:
                         task, model, data, started, ok=False, provider=target.provider, audit=audit
                     )
                     text = resp.text[:300]
+                    if resp.status_code == 400:
+                        adapted = self._adapt_body_for_400(target, body, data, resp.text)
+                        if adapted is not None and adaptive < _MAX_PARAM_ADAPTATIONS:
+                            if original_400 is None:
+                                original_400 = LLMResponseError(
+                                    f"LLM 返回 {resp.status_code}: {text}", status=resp.status_code
+                                )
+                            new_body, learned_entry, is_named = adapted
+                            if is_named:
+                                named_adaptations.append(learned_entry)
+                            else:
+                                last_anonymous = learned_entry
+                            body = new_body
+                            adaptive += 1
+                            continue
+                        if original_400 is not None:
+                            # 自适应已耗尽或无法再适配：抛最初的 400
+                            raise original_400
                     if allow_tool_unsupported and resp.status_code in (400, 404, 422, 501):
                         lowered = text.lower()
                         if "tool" in lowered or "function" in lowered or "unsupported" in lowered:
@@ -639,6 +876,8 @@ class LLMClient:
                         await self._record_usage(
                             task, model, data, started, ok=True, provider=target.provider, audit=audit
                         )
+                        if named_adaptations or last_anonymous is not None:
+                            self._remember_param_adaptations(target, named_adaptations, last_anonymous)
                         return result
             if attempt >= retries:
                 break
@@ -648,6 +887,7 @@ class LLMClient:
                 request_result_code(last_error) if audit else last_error,
             )
             await asyncio.sleep(delay)
+            attempt += 1
         raise LLMError(f"LLM 调用最终失败: {last_error}") from last_error
 
     async def _record_usage(
