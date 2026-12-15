@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from .core_shared import (
     logger,
     strip_transcript_prefix,
 )
-from .llm import ToolUnsupported, normalize_dsml_message
+from .llm import ToolUnsupported, log_result, normalize_dsml_message, request_result_code
 from .memory.extract import audience_for_chat
 from .memory.store import make_person_id
 from .reminder import describe_fire_at, resolve_fire_at
@@ -167,10 +168,10 @@ class GenerationMixin:
                 reply = await self._generate_with_tools(messages, event, task=task, operation=computer_task,
                                                         deliver_file=deliver_file)
             except ToolUnsupported as exc:
-                logger.debug("当前模型不支持工具调用，退化为单次生成：%s", exc)
+                logger.debug("当前模型不支持工具调用，退化为单次生成：%s", request_result_code(exc))
                 reply = None
             except Exception as exc:  # noqa: BLE001 - 工具循环失败不能拖死回复
-                logger.warning("工具循环失败，退化为单次生成：%s", exc)
+                logger.warning("工具循环失败，退化为单次生成：%s", type(exc).__name__)
                 if computer_task and event is not None:
                     # 异常逃出循环：无法确认做到哪步，只说明这次没办成。
                     reply = await self._task_outcome(
@@ -198,7 +199,7 @@ class GenerationMixin:
         try:
             reply = await self.llm.complete(messages, role="chat", task=task)
         except Exception as exc:  # noqa: BLE001 - LLM 失败不能带死循环
-            logger.warning("生成回复失败：%s", exc)
+            logger.warning("生成回复失败：%s", request_result_code(exc))
             return ""
         return (reply or "").strip()
 
@@ -391,7 +392,7 @@ class GenerationMixin:
                 kwargs["max_tokens"] = 120
             text = await self.llm.complete(messages, **kwargs)
         except Exception as exc:  # noqa: BLE001 - 说明拿不到时用兜底句
-            logger.warning("电脑任务说明生成失败：%s", exc)
+            logger.warning("电脑任务说明生成失败：%s", request_result_code(exc))
         sentence = computer.one_sentence(text)
         if not sentence:
             sentence = computer.fallback_sentence(
@@ -441,10 +442,20 @@ class GenerationMixin:
             flight.used_action = True
         cfg = self.config.computer
         if name in computer.COMPUTER_TOOLS:
-            success, content = await computer.call(
-                cfg, self.store, Path(self.config.database_path).parent / "sandbox", event,
-                self.adapters.get(event.platform), name, _parse_tool_arguments(function.get("arguments")),
-            )
+            started = time.perf_counter()
+            success, reason = False, "cancelled"
+            try:
+                success, content = await computer.call(
+                    cfg, self.store, Path(self.config.database_path).parent / "sandbox", event,
+                    self.adapters.get(event.platform), name, _parse_tool_arguments(function.get("arguments")),
+                )
+                reason = "ok" if success else "tool_failed"
+            except Exception as exc:
+                reason = type(exc).__name__
+                raise
+            finally:
+                log_result(logger, "电脑工具", event, "success" if success else "failed", reason,
+                           batch=True, tool=name, elapsed_ms=round((time.perf_counter() - started) * 1000))
             if flight and not success:
                 flight.computer_failed = True
             return {"role": "tool", "tool_call_id": call_id, "content": content, "computer_success": success}
@@ -569,7 +580,7 @@ class GenerationMixin:
             now=now,
         )
         logger.info(
-            "设置提醒 #%s：%s/%s %s（%s）", job.id, event.platform, event.chat_id, text, describe_fire_at(fire_at, now),
+            "设置提醒 #%s：%s/%s（%s）", job.id, event.platform, event.chat_id, describe_fire_at(fire_at, now),
             extra=_log_identity(event),
         )
         return f"已设好提醒：{describe_fire_at(fire_at, now)}提醒「{text}」。"

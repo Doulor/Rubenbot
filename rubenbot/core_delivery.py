@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -27,7 +28,7 @@ from .core_shared import (
 )
 from .decision import BOT_SENDER_ID
 from .expression import ExpressionDecision
-from .llm import strip_dsml
+from .llm import log_result, strip_dsml
 from .memory.extract import audience_for_chat
 from .verification import RECORD_PLACEHOLDER, WebReply
 
@@ -222,9 +223,11 @@ class DeliveryMixin:
 
         结果只计成功出站的流水；至少发出一条才计冷却，拆条连发只算一轮。
         """
+        send_started = time.perf_counter()
         adapter = self.adapters.get(event.platform)
         if adapter is None:
-            logger.warning("没有平台 %s 的适配器，无法回复", event.platform)
+            log_result(logger, "发送", event, "failed", "no_adapter", parts=0,
+                       elapsed_ms=round((time.perf_counter() - send_started) * 1000))
             return SendResult(reason_code="no_adapter")
         strip_actions = bool(getattr(self.config.chat, "strip_action_parens", False))
         # 语音回复：只对「没被拆开的单条短回复」生效；拆条/长文一律发文字
@@ -247,6 +250,8 @@ class DeliveryMixin:
             parts = [segments] if segments else []
         if not parts:
             # 拆条后什么都不剩（例如动作括号清理后为空）：不发，也不记发言
+            log_result(logger, "发送", event, "skipped", "empty_reply", parts=0,
+                       elapsed_ms=round((time.perf_counter() - send_started) * 1000))
             return SendResult(reason_code="empty_reply")
         if begin_send and not begin_send():
             return SendResult(reason_code="new_input")
@@ -255,6 +260,8 @@ class DeliveryMixin:
             text = render_segments(parts[0])
             voice_error, sent_id = await self._send_voice(adapter, event, text, voice_audio, voice_mime)
             if voice_error == "private_recipient_refused":
+                log_result(logger, "发送", event, "failed", voice_error, parts=0, failed=1,
+                           elapsed_ms=round((time.perf_counter() - send_started) * 1000))
                 return SendResult(failed_parts=1, reason_code=voice_error)
             if not voice_error:
                 raw_id = self._record_bot_message(event, text, sent_id,
@@ -265,6 +272,8 @@ class DeliveryMixin:
                         self.decision_engine.chat_key(event), self._now() if now is None else now,
                         proactive=proactive,
                     )
+                log_result(logger, "发送", event, "success", "ok", parts=1, failed=0,
+                           elapsed_ms=round((time.perf_counter() - send_started) * 1000))
                 return SendResult(raw_ids=[raw_id], delivered_parts=[text])
         result = SendResult()
         for index, segments in enumerate(parts):
@@ -278,7 +287,7 @@ class DeliveryMixin:
             except Exception as exc:  # noqa: BLE001 - 一条发失败不影响后续
                 result.failed_parts += 1
                 result.reason_code = _send_error_code(event, exc)
-                logger.warning("发送失败（%s 第 %s 条）：%s", event.platform, index + 1, result.reason_code)
+                result.reason_code = result.reason_code or "adapter_error"
                 if result.reason_code == "private_recipient_refused":
                     break  # 收件人受限，不重试这段，也不向同一私聊续发。
                 continue
@@ -293,8 +302,12 @@ class DeliveryMixin:
                 self.opener_guard.note_reply((event.platform, event.chat_type, event.chat_id), spoken)
         if not result:
             # 全部分条都发失败：当作没说过话——不进不应期、不记情绪
-            logger.warning("发送全部失败（%s），不记本次发言", event.platform)
+            log_result(logger, "发送", event, "failed", result.reason_code or "adapter_error",
+                       parts=result.failed_parts, elapsed_ms=round((time.perf_counter()-send_started)*1000))
             return result
+        log_result(logger, "发送", event, "partial" if result.failed_parts else "success",
+                   result.reason_code or "ok", parts=len(result.delivered_parts), failed=result.failed_parts,
+                   elapsed_ms=round((time.perf_counter()-send_started)*1000))
         if reminder:
             self._record_self_action(event, "投递了提醒：" + "\n".join(result.delivered_parts))
         # 发言时间交给决策引擎：发言后冷却与主动发言窗口都依赖它（拆条只记一次）。

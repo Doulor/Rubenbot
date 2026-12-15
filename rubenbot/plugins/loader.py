@@ -1240,11 +1240,11 @@ class PluginManager:
             for handler in plugin.message_hooks:
                 try:
                     result = await _call(handler, seen, event)
-                except PluginPermissionError as exc:
-                    logger.warning("插件 %s 的 on_message 未授权：%s", plugin.name, exc)
+                except PluginPermissionError:
+                    logger.warning("插件 %s 的 on_message 未授权", plugin.name)
                     continue
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("插件 %s 的 on_message 异常：%s", plugin.name, exc)
+                    logger.warning("插件 %s 的 on_message 异常：%s", plugin.name, type(exc).__name__)
                     continue
                 if result is False:
                     return plugin.name
@@ -1258,11 +1258,11 @@ class PluginManager:
             for handler in plugin.before_reply_hooks:
                 try:
                     result = await _call(handler, seen, event, messages)
-                except PluginPermissionError as exc:
-                    logger.warning("插件 %s 的 on_before_reply 未授权：%s", plugin.name, exc)
+                except PluginPermissionError:
+                    logger.warning("插件 %s 的 on_before_reply 未授权", plugin.name)
                     continue
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("插件 %s 的 on_before_reply 异常：%s", plugin.name, exc)
+                    logger.warning("插件 %s 的 on_before_reply 异常：%s", plugin.name, type(exc).__name__)
                     continue
                 if isinstance(result, list):
                     messages = result

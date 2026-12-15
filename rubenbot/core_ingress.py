@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -13,6 +14,7 @@ from .core_shared import _log_identity, logger
 from .decision import BOT_SENDER_ID, MergedRound, ReplyDecision
 from .gateway.events import EventBatch, RouteDecision
 from .gateway.recall import route_recall
+from .llm import call_log_context, log_result
 from .memory.extract import audience_for_chat
 from .memory.store import make_person_id
 from .memory.timeline import finish_voice, record_inbound
@@ -110,7 +112,7 @@ class IngressMixin:
         self_id = getattr(adapter, "self_id", None) if adapter is not None else None
         # 自身引发的事件在入口过滤：自己戳自己、自己的操作回执等不自言自语
         if event.self_generated(self_id):
-            logger.debug("忽略自身引发的平台事件：%s", event.description, extra=_log_identity(event))
+            logger.debug("忽略自身引发的平台事件", extra=_log_identity(event))
             return None
         route = self.event_router.route(event, now=now)
         # 不记档不留发起人的事件摘要或时间线，但不改变实时事件的路由与响应。
@@ -120,7 +122,7 @@ class IngressMixin:
             self._record_event_timeline(event, route, now=now)
             if event.kind == KIND_REQUEST:
                 pending = self.store.count_pending_platform_events(kind=KIND_REQUEST)
-                logger.info("收到申请（未处理 %s 条）：%s", pending, event.description, extra=_log_identity(event))
+                logger.info("收到申请（未处理 %s 条）", pending, extra=_log_identity(event))
         if not self.config.gateway.judge_events:
             return None
         if route.route == "record":
@@ -133,7 +135,7 @@ class IngressMixin:
             return None
         if route.quiet:
             # 安静时段：只挂起记录，不当场动作；批次到期后由 flush 静默丢弃
-            logger.info("安静时段事件已记录（挂起）：%s", event.description, extra=_log_identity(event))
+            logger.info("安静时段事件已记录（挂起）", extra=_log_identity(event))
             return None
         return None
 
@@ -211,9 +213,10 @@ class IngressMixin:
         在当前调用里立即处理完。
         """
         try:
-            await self._handle_event(event)
+            with call_log_context(event):
+                await self._handle_event(event)
         except Exception as exc:  # noqa: BLE001 - 主循环必须活下来
-            logger.exception("处理消息异常：%s", exc)
+            logger.error("处理消息异常：%s", type(exc).__name__, extra=_log_identity(event))
 
     async def _handle_event(self, event: MessageEvent) -> None:
         now = self._now()
@@ -221,10 +224,12 @@ class IngressMixin:
         # 空正文事件维持旧语义（不在这里去重，仍交给插件处理）
         has_media = any(s.type == "record" or s.type in VISUAL_SEGMENTS for s in event.segments or [])
         if (event.text.strip() or has_media) and self._is_duplicate(event, now):
-            logger.debug(
-                "重复消息，已跳过：%s %s %s", event.platform, event.platform_msg_id, event.text[:40]
-            )
+            log_result(logger, "入站", event, "skipped", "duplicate")
             return
+        sites = set(re.findall(r"https?://(?:[\w-]+\.)*(kuaishou|douyin|qq)\.com(?=[:/?#\s]|$)",
+                               event.text.lower()))
+        log_result(logger, "入站", event, "received", "media" if has_media else "message",
+                   site="+".join(sorted(sites)))
         # 来源逐条过滤：不能将名单消息混进其他人的批次、唤起插件或刷新互动状态。
         if self._source_blocked(event, now):
             self.privacy_commands.purge_if_requested(self.context, event)
@@ -252,23 +257,19 @@ class IngressMixin:
             try:
                 blocked_by = await self.plugins.run_message_hooks(self.context, event)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("插件 on_message 异常：%s", exc)
+                log_result(logger, "插件", event, "failed", type(exc).__name__, batch=True, hook="on_message")
                 blocked_by = None
             if blocked_by is not None:
                 # 消息已入库却没进裁定：以前只有 debug 日志，线上看起来是静默
                 # 空白。按 INFO 记下来，并在 decision_log 留一条可查的拦截记录。
-                logger.info(
-                    "消息被插件拦截，未进裁定：%s %s msg=%s 插件=%s 正文=%s",
-                    event.platform, event.chat_id, event.platform_msg_id,
-                    blocked_by, event.text[:40],
-                )
+                log_result(logger, "消息被插件拦截", event, "intercepted", "on_message", plugin=blocked_by)
                 self._log_plugin_intercept(event, blocked_by, now)
                 return
             # 命令处理（命令不参与合并，直接响应）
             try:
                 handled = await self.plugins.handle_commands(self.context, event)
             except Exception as exc:  # noqa: BLE001
-                logger.warning("插件命令异常：%s", exc)
+                log_result(logger, "插件", event, "failed", type(exc).__name__, batch=True, hook="command")
                 handled = False
             if handled:
                 return
@@ -282,7 +283,7 @@ class IngressMixin:
             try:
                 await self.link_service.prefetch(event)
             except Exception as exc:  # noqa: BLE001 - 预取失败按普通消息处理
-                logger.warning("链接预取异常：%s", type(exc).__name__)
+                log_result(logger, "链接", event, "failed", type(exc).__name__, batch=True, phase="prefetch")
         # 主人按已配置的平台账号白名单识别，只提高查看优先级，不改必回规则。
         owner = computer.is_host(self.config.computer, event)
         # 逐条处理明确的平台委托，避免混入电脑任务或借用合批中他人的引用与权限。
@@ -370,7 +371,6 @@ class IngressMixin:
             self.sticker_behavior.ingest(self.context, event, raw_id)
         self._last_activity[f"{event.platform}:{event.chat_id}"] = now
         self.last_message_at = now
-        logger.debug("记录消息 %s: %s", person_id, event.text[:60], extra=_log_identity(event))
         if event.is_group and recordable:
             try:
                 event.familiarity = tuple(self.entities.familiarity(event.platform, event.chat_id, event.text + "\n" + visual))
