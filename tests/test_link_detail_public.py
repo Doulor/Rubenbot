@@ -152,6 +152,17 @@ def test_kuaishou_mobile_photo_keeps_video_and_duration_seconds():
     assert card.duration == '1:56'
 
 
+def test_kuaishou_mobile_numeric_photo_id_matches_encoded_url_id():
+    # 真实分享页：URL 是编码 id，INIT_STATE 的 photoId 是数字 id。
+    body = script('INIT_STATE', {'obfuscated': {'result': 1, 'photo': {
+        'photoId': 5246975258744728465, 'caption': '星星是时光机3', 'userName': '作者',
+        'duration': 50233, 'coverUrls': [{'url': 'https://img.example/1.jpg'}],
+        'mainMvUrls': [{'url': 'https://video.example/1.mp4'}]}}}, True)
+    card, _ = run('kuaishou', 'https://v.m.chenzhongtech.com/fw/photo/3xrjs3mdiupr4q4', body)
+    assert card is not None and card.video == 'https://video.example/1.mp4'
+    assert card.duration_seconds == 50
+
+
 @pytest.mark.parametrize('direct_author', [True, False], ids=['photo', 'linked-detail'])
 def test_kuaishou_short_link_detail_photo(direct_author):
     ident = '3xrxw85zqdjizmy'

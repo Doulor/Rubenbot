@@ -32,10 +32,14 @@ def _tiktok(page, ident):
 
 
 def _kuaishou(page, ident):
-    for entry in obj(page.variable('INIT_STATE')).values():
+    # 移动分享页的 photoId 是数字 id，URL 里是编码 id，两边对不上；
+    # 页面本身就是作品页，INIT_STATE 里带 photo 的条目只有一条时直接认它。
+    entries = [entry for entry in obj(page.variable('INIT_STATE')).values()
+               if obj(field(entry, 'photo')) and obj(entry).get('result', 1) == 1]
+    for entry in entries:
         photo = obj(field(entry, 'photo'))
         photo_id = photo.get('photoId') or photo.get('id')
-        if photo_id != ident or obj(entry).get('result', 1) != 1:
+        if not photo_id or (str(photo_id) != ident and len(entries) != 1):
             continue
         covers = seq(photo.get('coverUrls'))
         return detail(photo.get('caption'), author=photo.get('userName'),
