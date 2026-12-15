@@ -516,8 +516,11 @@ class GroupInsights:
         else:
             reply = await self.summary_reply(event)
         if not reply:
+            logger.info("[group_insights] 结果 动作=%s 成功=False 原因=无结果", kind)
             return None
-        if not await self._send(runtime, event, reply):
+        sent = await self._send(runtime, event, reply)
+        logger.info("[group_insights] 结果 动作=%s 成功=%s", kind, sent)
+        if not sent:
             # 发不出去就别拦消息，让普通回复通道兜底
             return None
         return False
@@ -615,6 +618,7 @@ class GroupInsights:
             messages, max_messages=self.config.summary_max_messages
         )
         if not selected:
+            logger.info("[group_insights] 结果 动作=总结 成功=False 原因=无消息 消息数=0")
             return "今天群里还没什么消息，暂时没什么好总结的。"
         if len(selected) < 2:
             return "今天群里才聊了一句，还不够总结，晚点再来？"

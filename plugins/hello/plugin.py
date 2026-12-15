@@ -17,7 +17,9 @@ def register(ctx):
     @ctx.command("hello")
     async def hello_command(runtime, event, args):
         name = event.sender_name or "朋友"
-        return f"你好呀 {name}，我是 {runtime.persona.name}。"
+        reply = f"你好呀 {name}，我是 {runtime.persona.name}。"
+        logger.info("[hello] 结果 动作=生成问候 成功=True 字数=%s", len(reply))
+        return reply
 
     @ctx.on_message
     async def log_messages(runtime, event):
@@ -26,9 +28,9 @@ def register(ctx):
             return False
         # 这个钩子只演示用法：把最近的记忆条数写进日志
         count = runtime.store.count_memories()
-        logger.debug("[hello] %s 在 %s 说：%s（记忆库 %s 条）", event.sender_name, event.chat_id, event.text, count)
+        logger.debug("[hello] 收到消息（记忆库 %s 条）", count)
         return True
 
     @ctx.on_after_reply
     async def after_reply(runtime, event, reply):
-        logger.debug("[hello] 已回复 %s：%s", event.sender_name, reply[:40])
+        logger.debug("[hello] 已回复，字数=%s", len(reply))

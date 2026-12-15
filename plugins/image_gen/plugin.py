@@ -294,11 +294,13 @@ class ImageGenerator:
         if prompt is None:
             return None
         if not prompt:
+            logger.info("[image_gen] 结果 动作=生图 成功=False 原因=缺少描述")
             await self._reply(runtime, event, "想画什么？说「画一张 描述」就好")
             return False
 
         hit = self._blacklist_hit(prompt)
         if hit is not None:
+            logger.info("[image_gen] 结果 动作=生图 成功=False 原因=内容拦截")
             logger.info("image_gen 命中本地黑名单「%s」，拒绝请求", hit)
             await self._reply(runtime, event, "这个画不了，换个描述试试")
             return False
@@ -309,6 +311,7 @@ class ImageGenerator:
         if last is not None:
             remaining = self.config.cooldown_seconds - (now - last)
             if remaining > 0:
+                logger.info("[image_gen] 结果 动作=生图 成功=False 原因=冷却")
                 await self._reply(
                     runtime, event, f"刚画过啦，{math.ceil(remaining)} 秒后再画吧"
                 )
@@ -319,6 +322,7 @@ class ImageGenerator:
         )
         used = self._daily_count(chat_key)
         if self.config.daily_limit and used >= self.config.daily_limit:
+            logger.info("[image_gen] 结果 动作=生图 成功=False 原因=每日额度")
             await self._reply(runtime, event, "今天的画用完了，明天再来吧")
             return False
         # 先记冷却再请求：接口挂了也不让人在冷却期内反复重试打接口
@@ -326,11 +330,13 @@ class ImageGenerator:
 
         result = await self.generate(prompt)
         if not result.ok:
+            logger.info("[image_gen] 结果 动作=生图 成功=False 原因=生成失败")
             # 失败不扣每日额度：服务商故障不该把当天的画额度耗光
             await self._reply(runtime, event, result.error)
             return False
         self._bump_daily(chat_key)
         await self._send_image(runtime, event, result)
+        logger.info("[image_gen] 结果 动作=生图 成功=True 字节数=%s", len(result.image))
         return False
 
     async def aclose(self) -> None:
@@ -465,6 +471,7 @@ class ImageGenerator:
         path = self.save_image(result.image, result.suffix)
         adapter = _adapter_for(runtime, event)
         if adapter is None:
+            logger.info("[image_gen] 结果 动作=发送图片 成功=False 原因=无适配器")
             logger.debug(
                 "image_gen：没有平台 %s 的适配器，发不出去", getattr(event, "platform", "")
             )
@@ -481,7 +488,9 @@ class ImageGenerator:
         )
         try:
             await adapter.send(event.chat_id, [segment], chat_type=event.chat_type)
+            logger.info("[image_gen] 结果 动作=发送图片 成功=True")
         except Exception as exc:  # noqa: BLE001 - 图片发不出去就降级发文字
+            logger.info("[image_gen] 结果 动作=发送图片 成功=False 原因=发送失败")
             logger.warning("image_gen 图片段发送失败（%s），降级发文字说明", exc)
             location = f"（图已存在 {path}）" if path is not None else ""
             await self._reply(runtime, event, f"图画好了但发不出来{location}")

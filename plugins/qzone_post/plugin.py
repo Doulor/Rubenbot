@@ -934,21 +934,26 @@ class QzonePostPlugin:
         blocked = self._block_reason(now)
         if blocked:
             logger.info("[qzone_post] %s 触发被拦下：%s", source, blocked)
+            logger.info("[qzone_post] 结果 动作=发布 成功=False 原因=策略拦截")
             return False, blocked
         if content is None:
             topic = self._recent_topic(now=now)
             content = await self.generate_post(topic=topic)
             if not content:
                 logger.warning("[qzone_post] %s 触发：没能生成内容，跳过这一轮", source)
+                logger.info("[qzone_post] 结果 动作=发布 成功=False 原因=生成失败")
                 return False, "没能生成内容"
         if self.config.draft_confirm:
-            return await self._send_draft(content, now=now)
+            result = await self._send_draft(content, now=now)
+            logger.info("[qzone_post] 结果 动作=发送草稿 成功=%s", result[0])
+            return result
         ok, detail = await self._call_publish(content)
         if ok:
             self._note_published(now)
             logger.info("[qzone_post] %s 触发的说说发布成功：%s", source, content)
         else:
             logger.warning("[qzone_post] %s 触发的说说发布失败：%s", source, detail)
+        logger.info("[qzone_post] 结果 动作=发布 成功=%s", ok)
         return ok, detail
 
     def _block_reason(self, now: float) -> str | None:
