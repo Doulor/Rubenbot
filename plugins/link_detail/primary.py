@@ -86,12 +86,16 @@ def _douyin(source, ident, kind):
             video = obj(item.get('video'))
             cover = obj(video.get('cover'))
             pic = obj(first(item.get('images')))
+            author = obj(item.get('author')).get('nickname')
             title = item.get('item_title') or item.get('desc')
+            if not title and pic:
+                # 图文作品常没有 desc，标题只在分享文案里；用作者名兜底出卡。
+                title = f'{author} 的图文作品' if author else '图文作品'
             play = obj(video.get('play_addr'))
             video_url = text(first(seq(play.get('url_list')))).replace('playwm', 'play')
             duration_ms = video.get('duration')
             duration_seconds = int(duration_ms) // 1000 if type(duration_ms) is int and duration_ms > 0 else 0
-            return detail(title=title, description=item.get('desc'), author=obj(item.get('author')).get('nickname'),
+            return detail(title=title, description=item.get('desc'), author=author,
                           cover=first(cover.get('url_list') or cover.get('urlList')) or first(pic.get('url_list')),
                           duration=clock(video.get('duration'), millis=True), published=date(item.get('create_time') or item.get('createTime')),
                           stats=counts(item.get('statistics'), play_count='播放', digg_count='点赞', comment_count='评论', share_count='分享', collect_count='收藏'),

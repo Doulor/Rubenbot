@@ -142,6 +142,19 @@ def test_douyin_short_link_resolves_then_reads_share():
     assert calls == [short, SHARE] and out.title == '烟花'
 
 
+def test_douyin_note_without_desc_still_cards():
+    # 图文作品 desc 常为空，标题只在分享文案里，不能因此整卡丢掉。
+    item = {'aweme_id': '7721', 'desc': '', 'author': {'nickname': '马桶门'},
+            'images': [{'url_list': ['https://i.example/1.jpg']}],
+            'statistics': {'digg_count': 40052}}
+    data = {'loaderData': {'note_(id)/page': {'videoInfoRes': {'item_list': [item]}}}}
+    share = 'https://www.iesdouyin.com/share/note/7721/'
+    out, _ = run('douyin', 'https://www.douyin.com/note/7721',
+                 {share: page_state('_ROUTER_DATA', data)})
+    assert out is not None and out.title == '马桶门 的图文作品'
+    assert out.cover == 'https://i.example/1.jpg' and out.stats == {'点赞': 40052}
+
+
 def test_douyin_keeps_play_url_without_watermark_and_duration_seconds():
     item = {'aweme_id': '7721', 'desc': '烟花', 'author': {'nickname': '舞灯'},
             'video': {'duration': 128000, 'cover': {'url_list': ['https://i.example/cover']},
