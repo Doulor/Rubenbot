@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
 
 # 家里云实测：fxtwitter 的推文 JSON 单次要 5～6 秒，默认的 6 秒总预算
 # （含 DNS、TLS 与读正文）几乎没有余量。镜像请求单独给到这个下限，
@@ -42,6 +43,23 @@ def _published(tweet: dict) -> str:
     return _text(tweet.get("created_at"), 40)
 
 
+def _cover(url: str) -> str:
+    """pbs.twimg.com 在家里云出口连不上，单图/视频封面改走 weserv 图片代理。
+
+    2026-12-16 家里云实测：pbs 直连超时，mosaic 单图拼法返回 530，
+    vxtwitter 与 d.fxtwitter 都只给回 pbs 原址；weserv 代理
+    ``?url=pbs.twimg.com/media/<id>.jpg&w=1024`` 返回 200 image/jpeg
+    （约 2.9 秒、334 KB，在封面 6 秒 / 4 MiB 上限内）。原址的
+    ``?name=orig`` 是原图尺寸，代理时去掉并限宽 1024。非 pbs 地址原样返回。
+    """
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname == "pbs.twimg.com" and parts.path:
+        return "https://images.weserv.nl/?url=" + quote(
+            "pbs.twimg.com" + parts.path, safe="/"
+        ) + "&w=1024"
+    return url
+
+
 def _media(tweet: dict) -> tuple[str, str]:
     """返回 ``(媒体概述, 封面地址)``；没有媒体时都是空串。"""
     media = tweet.get("media")
@@ -54,8 +72,8 @@ def _media(tweet: dict) -> tuple[str, str]:
         parts.append(f"图片 {len(photos)} 张")
     if videos:
         parts.append(f"视频 {len(videos)} 个")
-    # pbs.twimg.com 在家里云出口连不上，fxtwitter 的 mosaic 拼图能通；
-    # 多图时优先 mosaic，单图没有 mosaic 才用原图地址。
+    # pbs.twimg.com 在家里云出口连不上：多图优先 fxtwitter 的 mosaic 拼图，
+    # 单图与视频缩略图没有 mosaic，pbs 原址改走 weserv 代理（见 _cover）。
     mosaic = media.get("mosaic") if isinstance(media.get("mosaic"), dict) else {}
     formats = mosaic.get("formats") if isinstance(mosaic.get("formats"), dict) else {}
     cover = _text(formats.get("jpeg"), 2000)
@@ -63,6 +81,7 @@ def _media(tweet: dict) -> tuple[str, str]:
         cover = _text(photos[0].get("url"), 2000) if photos else ""
     if not cover and videos:
         cover = _text(videos[0].get("thumbnail_url"), 2000)
+    cover = _cover(cover)
     return " · ".join(parts), cover
 
 

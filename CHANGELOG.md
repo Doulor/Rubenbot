@@ -12,6 +12,9 @@
 
 ### Fixed
 
+- **X 单图推文封面抓不到**：多图封面已走 fxtwitter mosaic，但单图与视频缩略图没有 mosaic，封面还是 `pbs.twimg.com` 原址，家里云出口连不上、封面抓取必超时。2026-12-16 家里云实测：pbs 直连超时、mosaic 单图拼法 530、vxtwitter 与 `d.fxtwitter.com` 都只给回 pbs 原址；weserv 图片代理 `images.weserv.nl/?url=pbs.twimg.com/media/<id>.jpg&w=1024` 返回 200 image/jpeg（约 2.9 秒、334 KB，在封面 6 秒 / 4 MiB 上限内）。现在 `rubenbot/linkparse/xapi.py` 把 pbs 封面改走 weserv 并限宽 1024（去掉 `?name=orig` 原图参数），多图仍优先 mosaic，非 pbs 地址原样保留。用例见 `tests/test_link_x_fxtwitter.py`（单图、视频缩略图、非 pbs 三条）。
+  - **机主验收用例**：在群里发一条只有一张图的 X 推文链接，展开卡片应带封面图，不再出现「封面抓不到」。
+
 - **@bot 的提问连同链接被插件吞了（第 38 项）**：2026-11-25 20:48 群友在群 1059662053 @bot 让总结一条 X 链接，4 分钟后 `decision_log` 里没有这条消息——没裁定、没回复、没预取日志。家里云查实的死点不在入库、合批或裁定，而在插件钩子：链接详细解析插件收到「单链接」消息时，即使详情读取失败也会把「抓不到」当成功送出，随后把整条消息认领掉（`on_message` 返回 `False`），core 只打了一条 DEBUG 日志就 `return`，消息从此不进合并器与裁定。现在是一般边界而不是单条特判：**消息 @ 了 bot 或回复 bot 时插件不认领、不拦截**，那是在向 bot 提问而不是分享作品，整条交给 core 的合批、裁定与链接理解；普通分享链接照旧由插件展开。可见性同时补上：`run_message_hooks` 改为返回拦截者插件名，core 被拦截时按 INFO 记日志并在 `decision_log` 写一条 `reason = plugin_intercept:<插件名>`（`factors` 带插件名与被拦截的流水 id），「入库了却没进裁定」以后一眼可查。回归用例见 `tests/test_link_detail_plugin.py`（@bot 单链接、回复 bot 单链接均进裁定，普通分享仍被展开并留拦截记录）与 `tests/test_plugins.py`（插件拦截留 decision_log 记录，去重/拦截语义不变）。线上复测待合并部署后由机主在该群重发等价 @ 消息确认。
   - **机主验收用例**：在群 1059662053 发一条 `@bot 总结一下这个的内容` + 一条 X 链接，`decision_log` 里应出现这条消息的裁定（正常回复或明确拒答），插件不再单独回「抓不到」把它吞掉；同时发一条不带 @ 的普通作品链接，插件仍照常展开详情，并在 `decision_log` 留 `plugin_intercept:link_detail`。
 

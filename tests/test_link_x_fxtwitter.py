@@ -91,7 +91,7 @@ def test_fxtwitter_fields_keep_author_body_time_and_media():
     assert fields["正文"].startswith("Je vois beaucoup de gens dire")
     assert fields["发布时间"] == "2026-11-21 09:14 UTC"
     assert fields["媒体"] == "图片 1 张"
-    assert fields["封面"] == "https://pbs.twimg.com/media/fx.jpg"
+    assert fields["封面"] == "https://images.weserv.nl/?url=pbs.twimg.com/media/fx.jpg&w=1024"
     assert fields["点赞"] == 1284 and fields["转发"] == 96 and fields["查看"] == 98000
 
 
@@ -127,6 +127,31 @@ def test_fxtwitter_multi_photo_cover_prefers_mosaic():
                        "mosaic": {"formats": {"jpeg": "https://mosaic.fxtwitter.com/jpeg/8/a/b"}}}}
     fields = xapi.fields({"code": 200, "tweet": tweet}, "8")
     assert fields["封面"] == "https://mosaic.fxtwitter.com/jpeg/8/a/b"
+
+
+def test_fxtwitter_single_photo_cover_goes_through_weserv():
+    # 单图没有 mosaic，pbs 原址家里云连不上，改走 weserv 代理并限宽；
+    # ?name=orig 是原图尺寸，代理时去掉。2026-12-16 家里云实测 200。
+    tweet = {"id": "9", "author": {"screen_name": "pic"}, "text": "hi",
+             "media": {"photos": [{"url": "https://pbs.twimg.com/media/HS1.jpg?name=orig"}]}}
+    fields = xapi.fields({"code": 200, "tweet": tweet}, "9")
+    assert fields["封面"] == "https://images.weserv.nl/?url=pbs.twimg.com/media/HS1.jpg&w=1024"
+
+
+def test_fxtwitter_video_thumbnail_cover_goes_through_weserv():
+    tweet = {"id": "10", "author": {"screen_name": "pic"}, "text": "hi",
+             "media": {"videos": [{"thumbnail_url": "https://pbs.twimg.com/ext_tw_video_thumb/1/pu/img/v.jpg"}]}}
+    fields = xapi.fields({"code": 200, "tweet": tweet}, "10")
+    assert fields["封面"] == (
+        "https://images.weserv.nl/?url=pbs.twimg.com/ext_tw_video_thumb/1/pu/img/v.jpg&w=1024"
+    )
+
+
+def test_fxtwitter_non_pbs_cover_is_kept_as_is():
+    tweet = {"id": "11", "author": {"screen_name": "pic"}, "text": "hi",
+             "media": {"photos": [{"url": "https://cdn.example.com/a.jpg?x=1"}]}}
+    fields = xapi.fields({"code": 200, "tweet": tweet}, "11")
+    assert fields["封面"] == "https://cdn.example.com/a.jpg?x=1"
 
 
 # ----------------------------------------------------------------------
@@ -273,7 +298,7 @@ def test_plugin_prefers_fxtwitter():
     # 标题接描述正好是原文，不丢字也不重复
     assert card.title + card.description == BODY
     assert card.title.startswith("Je vois beaucoup de gens dire")
-    assert card.cover == "https://pbs.twimg.com/media/fx.jpg"
+    assert card.cover == "https://images.weserv.nl/?url=pbs.twimg.com/media/fx.jpg&w=1024"
     assert card.stats["点赞"] == 1284
 
 
