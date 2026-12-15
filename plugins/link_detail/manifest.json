@@ -3,7 +3,7 @@
   "name": "链接详细解析",
   "version": "1.0.0",
   "author": "RubenBot",
-  "description": "把公开作品的封面、信息和视频包成一条合并转发，不用 @；视频只发直链，不下载。",
+  "description": "把公开作品的封面和信息包成一条合并转发、视频直链单独发，不用 @；视频不下载。",
   "min_core_version": "0.1.0",
   "permissions": [
     "read_messages",
@@ -45,7 +45,7 @@
       "type": "bool",
       "default": true,
       "label": "发送视频",
-      "description": "时长在上限内时，把视频直链一起发进合并转发；视频本身不下载，只发直链。"
+      "description": "时长在上限内时，卡片之后把视频直链单独发一条消息；视频本身不下载，只发直链。"
     },
     {
       "key": "send_video_max_minutes",

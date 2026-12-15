@@ -267,19 +267,50 @@ def _douyin_fakes(setup, monkeypatch, item):
     monkeypatch.setattr(type(setup.hook.__self__._douyin), 'ensure', fake_ensure)
 
 
-def test_douyin_forward_has_text_cover_and_video_under_cap(setup, monkeypatch):
+def test_douyin_forward_text_cover_and_video_sent_separately_under_cap(setup, monkeypatch, caplog):
     s = setup
     _douyin_fakes(s, monkeypatch, dy_item(128000))
-    asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
-    assert len(s.forwards) == 1 and not s.adapter.sent
+    with caplog.at_level('INFO'):
+        asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
+    assert not s.adapter.sent
+    # 视频不进合并转发（QQ 会静默吞掉转发里的远程视频节点），单独发一条群消息。
+    assert [name for name, _ in s.forwards] == ['send_group_forward_msg', 'send_group_msg']
     name, params = s.forwards[0]
-    assert name == 'send_group_forward_msg' and params['group_id'] == 123456
+    assert params['group_id'] == 123456
     nodes = params['messages']
-    assert len(nodes) == 3
+    assert len(nodes) == 2
     assert all(node['type'] == 'node' and node['data']['name'] == '抖音' for node in nodes)
     assert '烟花' in nodes[0]['data']['content'] and '2:08' in nodes[0]['data']['content']
     assert nodes[1]['data']['content'] == [{'type': 'image', 'data': {'file': 'base64://Y292ZXI='}}]
-    assert nodes[2]['data']['content'] == [{'type': 'video', 'data': {'file': 'https://v.example/play/abc.mp4'}}]
+    assert all(node['data']['content'][0]['type'] != 'video' for node in nodes[1:])
+    video_name, video_params = s.forwards[1]
+    assert video_params == {'group_id': 123456,
+                            'message': [{'type': 'video', 'data': {'file': 'https://v.example/play/abc.mp4'}}]}
+    # 一次解析一行结果日志，不带完整视频直链。
+    result_lines = [r.getMessage() for r in caplog.records if '链接详情结果' in r.getMessage()]
+    assert len(result_lines) == 1
+    assert '平台=douyin' in result_lines[0] and '标题=烟花' in result_lines[0]
+    assert '视频=True' in result_lines[0] and '时长秒=128' in result_lines[0]
+    assert '转发送达=True' in result_lines[0] and '视频发送=True' in result_lines[0]
+    assert 'v.example' not in result_lines[0]
+
+
+def test_douyin_video_send_failure_keeps_card_delivered(setup, monkeypatch):
+    s = setup
+    _douyin_fakes(s, monkeypatch, dy_item(128000))
+    calls = []
+
+    async def call_action(name, params=None):
+        calls.append(name)
+        if name == 'send_group_msg':
+            raise RuntimeError('视频发送失败')
+        return {}
+
+    s.adapter.call_action = call_action
+    asyncio.run(s.bot.handle_event(message(DY_SHORT, group='123456')))
+    # 卡片已送达即算认领，视频失败不回退、不重复发详情。
+    assert calls == ['send_group_forward_msg', 'send_group_msg']
+    assert not s.adapter.sent and not s.generic
 
 
 def test_douyin_forward_skips_video_over_cap(setup, monkeypatch):

@@ -88,8 +88,12 @@ class LinkDetail:
                 return ''
         return url
 
-    async def _send_forward(self, adapter, event, key, text, cover, detail):
-        """把一次解析的全部内容包成一条合并转发；发不出返回 False。"""
+    async def _send_forward(self, adapter, event, key, text, cover):
+        """文字与封面包成一条合并转发；发不出返回 False。
+
+        视频不进合并转发：QQ 会静默吞掉转发里的远程视频节点，接口还回成功，
+        用户只看到文字和封面。视频改由 _send_video 单独发一条消息。
+        """
         try:
             target = int(event.chat_id)
         except (TypeError, ValueError):
@@ -103,13 +107,30 @@ class LinkDetail:
         if cover:
             nodes.append({'type': 'node', 'data': {'name': name, 'uin': uin,
                           'content': [{'type': 'image', 'data': {'file': cover}}]}})
-        if video := self._video_url(detail):
-            nodes.append({'type': 'node', 'data': {'name': name, 'uin': uin,
-                          'content': [{'type': 'video', 'data': {'file': video}}]}})
         try:
             await call('send_group_forward_msg', {'group_id': target, 'messages': nodes})
         except Exception as exc:
             logger.warning('%s 合并转发未送达：%s', key, type(exc).__name__)
+            return False
+        return True
+
+    async def _send_video(self, adapter, event, key, detail):
+        """视频直链单独发一条群消息；失败只记日志，不影响卡片已送达的判定。"""
+        video = self._video_url(detail)
+        if not video:
+            return False
+        try:
+            target = int(event.chat_id)
+        except (TypeError, ValueError):
+            return False
+        call = getattr(adapter, 'call_action', None)
+        if not callable(call):
+            return False
+        try:
+            await call('send_group_msg', {'group_id': target,
+                                          'message': [{'type': 'video', 'data': {'file': video}}]})
+        except Exception as exc:
+            logger.warning('%s 视频单独发送未送达：%s', key, type(exc).__name__)
             return False
         return True
 
@@ -124,11 +145,13 @@ class LinkDetail:
             return False
         done = self.pending[token] = asyncio.get_running_loop().create_future()
         sent = False
+        detail = None
+        forwarded = video_sent = False
         try:
             async with self.slots:
                 text, cover, detail = await self._parse(key, link)
-                if detail is not None and await self._send_forward(adapter, event, key, text, cover, detail):
-                    sent = True
+                if detail is not None and await self._send_forward(adapter, event, key, text, cover):
+                    sent = forwarded = True
                 else:
                     # 转发发不出（适配器不支持、群号非数字、调用失败）就退回引用回复，
                     # 别把已经解析到的详情丢了。
@@ -140,6 +163,8 @@ class LinkDetail:
                         segments.insert(0, Segment.reply(event.platform_msg_id))
                     await adapter.send(event.chat_id, segments, chat_type=event.chat_type)
                     sent = True
+                if detail is not None:
+                    video_sent = await self._send_video(adapter, event, key, detail)
             if ttl := self.options['cooldown_seconds']:
                 self.recent[token] = time.monotonic() + ttl
                 self.recent.move_to_end(token)
@@ -148,6 +173,13 @@ class LinkDetail:
         except Exception as exc:
             logger.warning("%s 详情未送达：%s", key, type(exc).__name__)
         finally:
+            # 一次解析一行结果日志：只记平台、标题前 30 字与各环节成败，
+            # 不记带签名的完整 URL，也不记正文全文。
+            title = " ".join(str(getattr(detail, 'title', '') or '').split())[:30]
+            logger.info(
+                "链接详情结果 平台=%s 详情=%s 标题=%s 视频=%s 时长秒=%s 转发送达=%s 视频发送=%s",
+                key, detail is not None, title or '-', bool(getattr(detail, 'video', '')),
+                int(getattr(detail, 'duration_seconds', 0) or 0), forwarded, video_sent)
             self.pending.pop(token)
             done.set_result(sent)
         return sent
