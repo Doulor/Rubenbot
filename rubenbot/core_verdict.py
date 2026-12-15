@@ -53,7 +53,7 @@ from .linkparse.service import (
     capability_note,
     directed_at_bot,
 )
-from .llm import CompletionAudit, LLMClient, request_result_code
+from .llm import CompletionAudit, LLMClient, log_result, request_result_code
 from .memory.store import RawMessage, make_person_id
 from .sticker_behavior import VISUAL_SEGMENTS
 from .verification import WebReply
@@ -302,7 +302,7 @@ class VerdictMixin:
                         event, store=self.store, directed=directed, asking=asking,
                     )
                 except Exception as exc:  # noqa: BLE001 - 读链接失败按普通消息处理
-                    logger.warning("链接读取异常：%s", type(exc).__name__)
+                    log_result(logger, "链接", event, "failed", type(exc).__name__, batch=True, phase="collect")
             link_note = link_context.factor() if link_context is not None else None
         # 策划步只拿索引（标题/摘要/状态）；direct 投递把正文也一并给策划。
         # 链接数据块追加在末尾，插件注入的资料保持原位置。
@@ -658,7 +658,10 @@ class VerdictMixin:
                 now=now,
             )
         except Exception as exc:  # noqa: BLE001 - 观测数据写不进去也不能影响回复
-            logger.warning("写入决策日志失败：%s", exc)
+            logger.warning("写入决策日志失败：%s", type(exc).__name__)
+        log_result(logger, "裁定", event, "reply" if decision.should_reply else "silent",
+                   decision.reason or "-", batch=True, hard=decision.hard_trigger or "-",
+                   score=round(decision.score, 3) if decision.score is not None else "-")
 
     # ------------------------------------------------------------------
     # 回复决策

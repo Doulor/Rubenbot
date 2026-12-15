@@ -63,6 +63,40 @@ _JSON_BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 _DIAGNOSTIC_TIMEOUT = 15.0
 _DIAGNOSTIC_MAX_BYTES = 2 * 1024 * 1024
 _in_diagnostic = ContextVar("llm_diagnostic", default=False)
+_call_log = ContextVar("call_log", default=None)
+
+
+@contextmanager
+def call_log_context(event):
+    """同一轮的重试、切换和工具调用合写一行，异步合批后重新绑定会话。"""
+    entries = []
+    token = _call_log.set((event, entries))
+    try:
+        yield
+    finally:
+        _call_log.reset(token)
+        if entries:
+            source, _, identity = entries[0]
+            source.info("%s", " | ".join(text for _, text, _ in entries), extra=identity)
+
+
+def log_result(source, stage, event, result, reason, *, batch=False, **fields):
+    """只接受标识符、计数和原因码，不传入正文、参数或异常消息。"""
+    context = _call_log.get()
+    if event is None and context:
+        event = context[0]
+
+    def label(value):
+        text = str(value or "-") if value != 0 else "0"
+        return text if re.fullmatch(r"[\w.@:+/-]{1,96}", text) and "://" not in text else "-"
+
+    identity = {key: label(getattr(event, key, None)) for key in ("platform", "chat_type", "chat_id")}
+    values = dict(identity, result=result, reason=reason, **fields)
+    text = stage + " " + " ".join(f"{key}={label(value)}" for key, value in values.items())
+    if batch and context:
+        context[1].append((source, text, identity))
+    else:
+        source.info("%s", text, extra=identity)
 
 
 def _outside_diagnostic(record: logging.LogRecord) -> bool:
@@ -222,10 +256,12 @@ def request_result_code(exc: BaseException | None) -> str:
             return "timeout"
         if isinstance(exc, LLMResponseError):
             return f"http_{exc.status}"
-        if isinstance(exc, LLMBudgetExceeded):
-            return "budget_exceeded"
         if isinstance(exc, LLMInvalidResponse):
             return "invalid_response"
+        if isinstance(exc, LLMBudgetExceeded):
+            return "budget_exceeded"
+        if isinstance(exc, ToolUnsupported):
+            return "tools_unsupported"
         exc = exc.__cause__
     return "request_failed"
 
@@ -532,17 +568,10 @@ class LLMClient:
         if allow_tool_unsupported:
             targets = [t for t in targets if (t.provider, t.model) not in self._no_tools]
             if not targets:
+                log_result(logger, "LLM", None, "failed", "tools_unsupported", batch=True, task=task)
                 raise ToolUnsupported("已探测到该角色的模型池不支持工具调用")
         strategy = self.config.strategy_for(role)
         order = self._model_order(role, targets, strategy)
-
-        if len(order) == 1:
-            return await self._call_single(
-                order[0], task, payload, on_success=on_success,
-                allow_tool_unsupported=allow_tool_unsupported, audit=audit,
-                # 工具调用一直只做一次往返，不因 max_retries 变成多次
-                retries=0 if allow_tool_unsupported else None,
-            )
 
         # 按顺序尝试模型池，返回第一个成功的结果。可重试的失败切下一个；
         # 全部失败抛最后一次的错误（保留原异常类型，不吞上游信息）。
@@ -551,30 +580,21 @@ class LLMClient:
             try:
                 return await self._call_single(
                     target, task, payload, on_success=on_success,
-                    allow_tool_unsupported=allow_tool_unsupported, audit=audit, retries=0,
+                    allow_tool_unsupported=allow_tool_unsupported, audit=audit,
+                    retries=0 if allow_tool_unsupported or len(order) > 1 else None,
                 )
-            except ToolUnsupported:
-                raise
-            except LLMBudgetExceeded:
-                # 预算熔断与具体模型无关：换下一个模型也还是同一类任务，直接停
-                raise
-            except LLMResponseError as exc:
-                if not is_retryable_status(exc.status):
-                    # 401/403/404/400：换模型也救不了，直接报，不做无谓切换
+            except Exception as exc:
+                retryable = (isinstance(exc, (LLMError, httpx.HTTPError))
+                             and not isinstance(exc, (ToolUnsupported, LLMBudgetExceeded))
+                             and (not isinstance(exc, LLMResponseError) or is_retryable_status(exc.status)))
+                following = order[index + 1] if retryable and index + 1 < len(order) else None
+                log_result(logger, "LLM", None, "switch" if following else "failed",
+                           request_result_code(exc), batch=True, task=task, provider=target.provider,
+                           model=target.model, next_provider=following.provider if following else None,
+                           next_model=following.model if following else None)
+                if len(order) == 1 or not retryable:
                     raise
-                last_error = exc
-            except LLMError as exc:
-                # 网络/超时/空响应这类换模型可能有用，试下一个；
-                # 去掉单次调用那层「最终失败」包装，留下真正的错误原因
-                cause = exc.__cause__
-                last_error = cause if isinstance(cause, Exception) else exc
-            except httpx.HTTPError as exc:
-                last_error = exc
-            if last_error is not None and index + 1 < len(order):
-                logger.warning(
-                    "模型 %s / %s 调用失败（%s），切换到下一个：%s",
-                    target.provider, target.model, strategy, request_result_code(last_error) if audit else last_error,
-                )
+                last_error = exc.__cause__ if isinstance(exc, LLMError) and isinstance(exc.__cause__, Exception) else exc
         assert last_error is not None
         # 全部失败时沿用与单模型一致的错误形状（信息里带最后一次的模型/状态），
         # 网络错误和空响应都包成 LLMError，调用方统一按 LLM 失败处理。
@@ -805,7 +825,8 @@ class LLMClient:
                 raise LLMBudgetExceeded(denial)
             started = time.perf_counter()
             try:
-                resp = await client.post("/chat/completions", json=body)
+                with _private_http_logs():
+                    resp = await client.post("/chat/completions", json=body)
             except asyncio.CancelledError:
                 # 策划外层等待到期取消在途请求，也是一笔实际尝试。取消仍向上传播。
                 if audit is not None:
@@ -882,10 +903,8 @@ class LLMClient:
             if attempt >= retries:
                 break
             delay = retry_delay(attempt, self._retry_delays)
-            logger.warning(
-                "LLM 调用失败（第 %s 次），%.1fs 后重试：%s", attempt + 1, delay,
-                request_result_code(last_error) if audit else last_error,
-            )
+            log_result(logger, "LLM", None, "retry", request_result_code(last_error), batch=True,
+                       task=task, provider=target.provider, model=model, attempt=attempt + 1, delay_s=delay)
             await asyncio.sleep(delay)
             attempt += 1
         raise LLMError(f"LLM 调用最终失败: {last_error}") from last_error
