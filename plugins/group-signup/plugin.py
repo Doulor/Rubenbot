@@ -90,7 +90,7 @@ def load_config(ctx: Any) -> SignupConfig:
 
         data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     except (OSError, ValueError, ImportError) as exc:
-        logger.warning("[group-signup] 读取配置失败：%s", exc)
+        logger.warning("[group-signup] 读取配置失败：%s", type(exc).__name__)
         return SignupConfig()
     return SignupConfig.from_mapping(data)
 
@@ -405,6 +405,15 @@ class SignupStore:
                     connection.close()
 
 
+def _log_result(action: str, result: str, *, members: int | None = None, sent: bool | None = None) -> None:
+    ok = result in {"created", "joined", "left", "closed_now", "status", "clarify"} and sent is not False
+    logger.info(
+        "[group-signup] 结果 动作=%s 成功=%s 状态=%s 人数=%s 回执=%s",
+        action, ok, result, members if members is not None else "-",
+        "宿主处理" if sent is None else ("已发送" if sent else "发送失败"),
+    )
+
+
 class GroupSignup:
     """群报名业务和消息入口。"""
 
@@ -447,7 +456,7 @@ class GroupSignup:
             )
             return True, message_id
         except Exception as exc:  # noqa: BLE001 - 失败不能冒充已通知
-            logger.warning("[group-signup] 回执发送失败：%s", exc)
+            logger.warning("[group-signup] 回执发送失败：%s", type(exc).__name__)
             return False, None
 
     def _card(self, activity: Mapping[str, Any]) -> str:
@@ -496,12 +505,15 @@ class GroupSignup:
 
     async def create(self, runtime: Any, event: Any, args: str) -> Any:
         if not self._authorized():
+            _log_result("create", "未授权")
             return "报名插件的权限还没授权，暂时不能开队。"
         parts = (args or "").strip().split(maxsplit=1)
         if len(parts) < 2 or not parts[0].isdigit() or not parts[1].strip():
+            _log_result("create", "参数错误")
             return "用法：/开队 人数 活动名，例如：/开队 4 周五桌游"
         capacity = int(parts[0])
         if capacity < 1 or capacity > self.config.max_capacity:
+            _log_result("create", "人数越界")
             return f"人数要在 1 到 {self.config.max_capacity} 人之间。"
         title = parts[1].strip()[:80]
         now = self.clock()
@@ -513,6 +525,7 @@ class GroupSignup:
             sent, message_id = await self._send(runtime, event, self._card(activity or {}))
             if sent and message_id:
                 self.store.set_card_message(activity_id, str(message_id))
+            _log_result("create", "created" if message_id or not sent else "缺少消息编号", sent=sent)
             if not sent:
                 return "活动已经建好，但活动卡没发出去；可用 /余位查询，暂时别把它当成已通知群友。"
             if not message_id:
@@ -524,8 +537,10 @@ class GroupSignup:
 
     async def command(self, runtime: Any, event: Any, args: str, action: str) -> Any:
         if not self._allowed(event):
+            _log_result(action, "配置关闭")
             return ""
         if not self._authorized():
+            _log_result(action, "未授权")
             return "报名插件的权限还没授权，暂时不能操作。"
         now = self.clock()
         if action == "create":
@@ -533,10 +548,12 @@ class GroupSignup:
         async with self._lock(event):
             activity_id, error = self._resolve_id(event, args, now)
             if error:
+                _log_result(action, "活动未确定")
                 return error
             result, activity, members = self.store.mutate(
                 event, int(activity_id), action, now, message_id=str(getattr(event, "platform_msg_id", "") or "")
             )
+        _log_result(action, result, members=len(members))
         return self._result_text(result, activity, members, event, action)
 
     def _result_text(
@@ -607,7 +624,7 @@ class GroupSignup:
             action = _ACTION_ALIASES.get(action, action)
             return {"action": action} if action in _ACTIONS else None
         except Exception as exc:  # noqa: BLE001 - 模型不确定时不改名单
-            logger.warning("[group-signup] 判定活动回复失败：%s", exc)
+            logger.warning("[group-signup] 判定活动回复失败：%s", type(exc).__name__)
             return None
 
     async def on_message(self, runtime: Any, event: Any) -> Any:
@@ -622,11 +639,13 @@ class GroupSignup:
             return None
         intent = await self._intent((getattr(event, "text", "") or "").strip(), card)
         if intent is None or intent["action"] == "noop":
+            _log_result("识别回复", "解析失败" if intent is None else "noop")
             return None
         action = intent["action"]
         if action == "clarify":
             ok, _ = await self._send(runtime, event, "我没确认你是要报名、退出还是查余位；请把意思说清楚一点。")
-            return False if ok else False
+            _log_result(action, "clarify", sent=ok)
+            return False
         if action not in {"join", "leave", "status", "close"}:
             return None
         async with self._lock(event):
@@ -639,7 +658,8 @@ class GroupSignup:
             )
         reply = self._result_text(result, activity, members, event, action)
         # 即使回执失败也拦截原消息，避免宿主普通聊天通道凭空声称操作成功。
-        await self._send(runtime, event, reply)
+        sent, _ = await self._send(runtime, event, reply)
+        _log_result(action, result, members=len(members), sent=sent)
         return False
 
 

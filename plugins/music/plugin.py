@@ -428,25 +428,31 @@ class MusicPlayer:
             )
         except SongsUnplayable as exc:
             logger.info("music 搜索「%s」有结果但都放不了", request.song)
+            logger.info("[music] 结果 动作=点歌 成功=False 原因=音源不可用")
             await self._reply(runtime, event, _unplayable_hint(exc, request))
             return False
         except Exception as exc:  # noqa: BLE001 - 网络/解析失败都降级
             logger.warning("music 搜索「%s」失败：%s", request.song, exc)
+            logger.info("[music] 结果 动作=点歌 成功=False 原因=搜索失败")
             await self._reply(runtime, event, "搜不到，换个关键词试试")
             return False
         if not songs:
             logger.info("music 搜索「%s」没有结果", request.song)
+            logger.info("[music] 结果 动作=点歌 成功=False 原因=无搜索结果")
             await self._reply(runtime, event, f"没找到《{request.song}》，换个关键词试试")
             return False
 
         if request.index and 1 <= request.index <= len(songs):
             await self._send_song(adapter, event, songs[request.index - 1])
+            logger.info("[music] 结果 动作=点歌 成功=True 歌曲数=1")
             return False
         if len(songs) == 1:
             await self._send_song(adapter, event, songs[0])
+            logger.info("[music] 结果 动作=点歌 成功=True 歌曲数=1")
             return False
 
         await self._offer_selection(adapter, event, songs, request)
+        logger.info("[music] 结果 动作=点歌 成功=True 歌曲数=%s", len(songs))
         return False
 
     async def aclose(self) -> None:

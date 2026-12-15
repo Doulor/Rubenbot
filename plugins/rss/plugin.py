@@ -410,6 +410,7 @@ class RssService:
                 title, items = parse_feed(text)
             except Exception as exc:  # noqa: BLE001 - 单源失败不影响其他源
                 logger.warning("[rss] 抓取失败 %s：%s", feed_url, exc)
+                logger.info("[rss] 结果 动作=抓取 成功=False 原因=抓取或解析失败")
                 for row in rows:
                     self.store.update_after_check(
                         feed_url, row["target_type"], row["target_id"], failed=True
@@ -417,6 +418,7 @@ class RssService:
                 continue
             self.store.set_title(feed_url, title)
             if not items:
+                logger.info("[rss] 结果 动作=抓取 成功=False 原因=解析无文章")
                 for row in rows:
                     self.store.update_after_check(feed_url, row["target_type"], row["target_id"])
                 continue
@@ -445,6 +447,7 @@ class RssService:
                 )
                 if ok:
                     pushed += len(fresh)
+                    logger.info("[rss] 结果 动作=推送 成功=True 文章数=%s", len(fresh))
                     self.store.update_after_check(
                         feed_url,
                         row["target_type"],
@@ -452,6 +455,8 @@ class RssService:
                         last_seen_guid=newest_guid,
                     )
                 # 发送失败不推水位，下轮重试。
+                else:
+                    logger.info("[rss] 结果 动作=推送 成功=False 原因=发送失败")
         return pushed
 
     async def _poll_loop(self) -> None:

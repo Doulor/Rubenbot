@@ -175,7 +175,9 @@ def register(ctx: Any) -> None:
         if not getattr(event, "is_group", False):
             return messages
         visible = active_cards(cards, getattr(event, "chat_id", ""))
-        return [*messages, _injection(visible)]
+        injection = _injection(visible)
+        logger.info("[group-faq] 结果 动作=注入 成功=True 卡片数=%s", min(len(visible), MAX_INJECTED_CARDS))
+        return [*messages, injection]
 
     @ctx.on_config_change
     def apply_config(_runtime: Any, _old: Mapping[str, Any], new: Mapping[str, Any]) -> None:
