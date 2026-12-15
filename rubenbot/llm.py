@@ -588,10 +588,12 @@ class LLMClient:
                              and not isinstance(exc, (ToolUnsupported, LLMBudgetExceeded))
                              and (not isinstance(exc, LLMResponseError) or is_retryable_status(exc.status)))
                 following = order[index + 1] if retryable and index + 1 < len(order) else None
-                log_result(logger, "LLM", None, "switch" if following else "failed",
-                           request_result_code(exc), batch=True, task=task, provider=target.provider,
-                           model=target.model, next_provider=following.provider if following else None,
-                           next_model=following.model if following else None)
+                # 预算熔断已有节流警告；每调用再打一行会在启动积压时刷爆日志。
+                if not isinstance(exc, LLMBudgetExceeded):
+                    log_result(logger, "LLM", None, "switch" if following else "failed",
+                               request_result_code(exc), batch=True, task=task, provider=target.provider,
+                               model=target.model, next_provider=following.provider if following else None,
+                               next_model=following.model if following else None)
                 if len(order) == 1 or not retryable:
                     raise
                 last_error = exc.__cause__ if isinstance(exc, LLMError) and isinstance(exc.__cause__, Exception) else exc
