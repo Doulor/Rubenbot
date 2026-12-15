@@ -60,7 +60,8 @@ def test_registration_and_dispatch_are_both_scoped(bot, monkeypatch):
     monkeypatch.setattr(bot.mcp, 'tools', lambda: [mcp])
     for event, label in ((GUEST, '访客沙盒'), (OWNER, '真机')):
         shown = definitions(bot, event)
-        assert all(label in shown[t]['description'] for t in COMPUTER_TOOLS)
+        scoped_tools = COMPUTER_TOOLS - {'read_own_log'}
+        assert all(label in shown[t]['description'] for t in scoped_tools)
         assert 'recall' in shown
         assert ('mcp__local__test' in shown) == (event is OWNER)
     for name in ('adapter_call', 'adapter_actions', 'mcp__local__test'):
@@ -71,6 +72,25 @@ def test_registration_and_dispatch_are_both_scoped(bot, monkeypatch):
     assert not COMPUTER_TOOLS.intersection(definitions(bot, OWNER))
     assert '未开启' in call(bot, OWNER, 'run_command', {'command': 'pwd'})
     assert not bot.store.recent_computer_actions()[0]['success']
+
+
+def test_read_own_log_is_host_only_filtered_and_bounded(bot, tmp_path, monkeypatch):
+    bot.config.computer.output_limit_bytes = 100
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / 'bot.log'
+    log.write_text('old marker\n' + ''.join(f'line {i}\n' for i in range(2050)) + 'ERROR target\n', encoding='utf-8')
+    assert 'read_own_log' not in definitions(bot, GUEST)
+    assert 'read_own_log' in definitions(bot, OWNER)
+    assert 'ERROR target' in call(bot, OWNER, 'read_own_log', {'keyword': 'target'})
+    assert 'old marker' not in call(bot, OWNER, 'read_own_log', {})
+    result = call(bot, OWNER, 'read_own_log', {})
+    assert len(result.encode('utf-8')) <= bot.config.computer.output_limit_bytes
+    assert '仅对机主开放' in call(bot, GUEST, 'read_own_log', {})
+
+
+def test_read_own_log_missing_file_is_explicit(bot, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    assert 'bot.log 不存在' in call(bot, OWNER, 'read_own_log', {'keyword': ''})
 
 
 def test_model_round_trip_rechecks_sender_after_whitelist_change(bot, tmp_path):
