@@ -66,9 +66,12 @@ def _kuaishou(page, ident):
 
 
 def _mv_url(photo):
-    """快手视频直链在 mainMvUrls 首条；没有就不发视频。"""
+    """快手视频直链：移动页在 mainMvUrls 首条，桌面 Apollo 页在 photoUrl。"""
     mv = seq(photo.get('mainMvUrls'))
-    return field(mv[0], 'url') if mv else ''
+    if mv and field(mv[0], 'url'):
+        return field(mv[0], 'url')
+    url = text(photo.get('photoUrl'))
+    return url if '.mp4' in urlsplit(url).path else ''
 
 
 def _duration_seconds(photo):

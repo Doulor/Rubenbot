@@ -152,6 +152,18 @@ def test_kuaishou_mobile_photo_keeps_video_and_duration_seconds():
     assert card.duration == '1:56'
 
 
+def test_kuaishou_desktop_photo_url_is_video():
+    # 桌面 Apollo 页没有 mainMvUrls，视频直链在 photoUrl。
+    ident = '3xrjs3mdiupr4q4'
+    body = script('__APOLLO_STATE__', {'defaultClient': {
+        f'VisionVideoDetailPhoto:{ident}': {
+            'id': ident, 'caption': '星星是时光机3', 'duration': 50233,
+            'photoUrl': 'https://video.example/1.mp4?pkey=x',
+            'author': {'__ref': 'User:22'}}, 'User:22': {'name': '作者'}}}, True)
+    card, _ = run('kuaishou', f'https://www.kuaishou.com/short-video/{ident}', body)
+    assert card.video == 'https://video.example/1.mp4?pkey=x' and card.duration_seconds == 50
+
+
 def test_kuaishou_mobile_numeric_photo_id_matches_encoded_url_id():
     # 真实分享页：URL 是编码 id，INIT_STATE 的 photoId 是数字 id。
     body = script('INIT_STATE', {'obfuscated': {'result': 1, 'photo': {
