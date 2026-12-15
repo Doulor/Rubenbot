@@ -63,6 +63,9 @@ class ActionEntry:
     proactive: bool = True
     # 可选的聊天能力说明；没有可面向用户的调用路径就不声明。
     capability_note: CapabilityNote | None = None
+    # 背后对应的适配器能力名（如 qzone.feeds）；非空时受该能力的
+    # 配置开关（adapters.<name>.capabilities.*）门控，关了就不披露、不执行
+    capability: str = ""
 
     @classmethod
     def from_dict(cls, name: str, data: dict[str, Any], *, adapter: str = '') -> "ActionEntry":
@@ -90,6 +93,7 @@ class ActionEntry:
             required=tuple(str(item) for item in required if str(item).strip()),
             cooldown_seconds=max(0.0, float(data.get("cooldown_seconds") or 0.0)),
             proactive=bool(proactive),
+            capability=str(data.get("capability") or "").strip(),
         )
 
     def describe(self) -> str:

@@ -406,6 +406,71 @@
       "required": ["content"]
     },
     {
+      "name": "qzone_feeds",
+      "summary": "读某人的 QQ 空间说说列表（不给 uin 读自己的；返回含 tid，点赞/评论要用）",
+      "risk": "safe",
+      "proactive": false,
+      "capability": "qzone.feeds",
+      "params": {
+        "uin": {"type": ["integer", "string"], "description": "说说作者的 QQ 号；不给则读自己空间的说说"},
+        "num": {"type": "integer", "description": "读几条，默认 10"},
+        "pos": {"type": "integer", "description": "起始偏移，默认 0"}
+      },
+      "required": []
+    },
+    {
+      "name": "qzone_my_comments",
+      "summary": "读自己 QQ 空间说说下收到的评论（含楼中楼）",
+      "risk": "safe",
+      "proactive": false,
+      "capability": "qzone.my_comments",
+      "params": {
+        "num": {"type": "integer", "description": "看最近几条说说下的评论，默认 10"},
+        "pos": {"type": "integer", "description": "起始偏移，默认 0"}
+      },
+      "required": []
+    },
+    {
+      "name": "qzone_like",
+      "summary": "给一条 QQ 空间说说点赞（uin+tid 来自 qzone_feeds）",
+      "risk": "sensitive",
+      "cooldown_seconds": 30,
+      "capability": "qzone.like",
+      "params": {
+        "uin": {"type": ["integer", "string"], "description": "说说作者的 QQ 号"},
+        "tid": {"type": ["integer", "string"], "description": "说说 id（qzone_feeds 返回的 tid）"}
+      },
+      "required": ["uin", "tid"]
+    },
+    {
+      "name": "qzone_comment",
+      "summary": "在一条 QQ 空间说说下发表评论（uin+tid 来自 qzone_feeds）",
+      "risk": "sensitive",
+      "cooldown_seconds": 60,
+      "capability": "qzone.comment",
+      "params": {
+        "uin": {"type": ["integer", "string"], "description": "说说作者的 QQ 号"},
+        "tid": {"type": ["integer", "string"], "description": "说说 id（qzone_feeds 返回的 tid）"},
+        "content": {"type": "string", "description": "评论正文"}
+      },
+      "required": ["uin", "tid", "content"]
+    },
+    {
+      "name": "qzone_reply",
+      "summary": "回复 QQ 空间说说下的一条评论（楼中楼；comment_id 来自 qzone_feeds/my_comments）",
+      "risk": "sensitive",
+      "cooldown_seconds": 60,
+      "capability": "qzone.reply",
+      "params": {
+        "uin": {"type": ["integer", "string"], "description": "说说作者的 QQ 号"},
+        "tid": {"type": ["integer", "string"], "description": "说说 id（qzone_feeds 返回的 tid）"},
+        "comment_id": {"type": ["integer", "string"], "description": "被回复评论的 id"},
+        "content": {"type": "string", "description": "回复正文"},
+        "comment_uin": {"type": ["integer", "string"], "description": "被回复评论作者的 QQ 号；不给会回读说说自动找"}
+      },
+      "required": ["uin", "tid", "comment_id", "content"]
+    },
+    {
       "name": "set_group_portrait",
       "summary": "设置群头像",
       "risk": "safe",

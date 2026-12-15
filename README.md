@@ -405,6 +405,8 @@ stdout 记录前后 PID/commit。退出码 `0` 表示发布成功，`1` 表示�
 
 **聊天撤回**：在已开放的会话中使用。回复目标消息并 @ bot 说「撤回这条」，即可向网关请求撤回，不走电脑工具。没有引用时，可以同时 @ bot 和一位作者来指定该作者在本会话最近的发言，也可以说「撤回我刚发的那条」或「撤回你刚发的那条」。普通成员只说「撤回」时取该成员本人上一条，不取撤回命令本身。指向不清、找不到引用或没有平台消息号时，bot 会请你回复目标，不猜 ID。撤 bot 自己的消息、作者要求撤自己的消息，以及 `computer.whitelist` 中的机主下令撤回，都不需要打开敏感开关；普通成员要求撤别人的消息仍受 `gateway.allow_sensitive` 限制。权限拒绝、目标不明和平台执行结果均可查 `gateway_audit`。网关放行不等于平台一定能撤，仍取决于 bot 在群内的权限和平台时限。
 
+**QQ 空间互动进网关目录**：`qzone_feeds`（读某人说说，不给 uin 读自己的）、`qzone_my_comments`（读自己说说下的评论）为只读动作；`qzone_like` / `qzone_comment` / `qzone_reply` 为 sensitive 写操作，另需 `gateway.allow_sensitive`。五项都受 `adapters.snowluma.capabilities` 对应开关门控（`feeds` / `like` / `comment` / `reply`，只读默认开、写默认关），开关关掉的动作不在目录里披露、直调也拒绝并留审计。私聊问 bot「看我的空间」时它应先搜目录再读说说，不再回看不了。
+
 **SnowLuma 网关真机验收**：[44 项逐动作回执与审计](docs/gateway-e2e-results.md) · [静态接口对照](docs/snowluma-contract.md)。`2.1.1-node` 上已核实空间说说发布、独立读回与清理；私聊贴表情不支持，好友/入群审批等机主配合真实申请。`delete_friend`、`set_group_dismiss`、`set_restart`、`clean_cache`、`set_online_status` 五项永久拒绝，即使开启敏感动作也不会发往协议端。
 
 **Q2 其余真机实测（2026-11-23）**：出站语音、表情图片段、附件按内联字节发送已在自聊实发、读回后撤回；`web_search` 的搜索→抓页→摘录→出站整链在修复正文截断后走通（Tavily 5 条命中、凤凰网原文摘录带出处）；提醒在隔离库 + 真实适配器上到点触发并投递自聊，落库 `done`。两处如实记录的上限：QQ 原生转写 `fetch_ptt_text` 只部分语音可用（自聊语音 `error=9`、部分群语音 20 秒超时，旧群语音可转），群内贴表情仍需机主提供非主群的专用测试群与一条真实群消息。证据与未验条件见 `docs/q2-rest-results.md`。

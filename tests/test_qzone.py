@@ -672,3 +672,22 @@ def test_switches_are_independent(config, store):
     assert liked[0] is True
     assert commented[0] is False and "关闭" in commented[1]
     assert len(mock.http_calls) == 1
+
+
+def test_gateway_action_dispatches_to_qzone_capability():
+    """网关目录的 qzone_* 动作经 call_action 分派到空间能力，不走 OneBot 接口名。"""
+    mock = QzoneMock()
+    mock.reply("emotion_cgi_msglist_v6", MSGLIST_SAMPLE)
+    mock.reply("internal_dolike_app", {"code": 0})
+    adapter = make_adapter_with(mock)
+
+    async def scenario():
+        feeds = await adapter.call_action("qzone_feeds", {"uin": 20001, "num": 2})
+        liked = await adapter.call_action("qzone_like", {"uin": 20001, "tid": "tid-1"})
+        return feeds, liked
+
+    feeds, liked = run(scenario, adapter)
+    assert [item["tid"] for item in feeds] == ["tid-1", "tid-2"]
+    assert liked == {"uin": "20001", "tid": "tid-1", "liked": True}
+    # OneBot 通道只被用来取 Cookie，没有把 qzone_feeds 当接口名发出去
+    assert all(path == "/get_cookies" for path, _ in mock.onebot_calls)
