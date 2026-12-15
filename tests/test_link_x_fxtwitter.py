@@ -119,6 +119,16 @@ def test_fxtwitter_media_only_tweet_uses_media_as_body():
     assert fields["作者"] == "@pic" and fields["封面"] == "https://p.example/1.jpg"
 
 
+def test_fxtwitter_multi_photo_cover_prefers_mosaic():
+    # pbs.twimg.com 在家里云连不上，多图封面走 fxtwitter 的 mosaic 拼图
+    tweet = {"id": "8", "author": {"screen_name": "pic"}, "text": "hi",
+             "media": {"photos": [{"url": "https://pbs.twimg.com/media/a.jpg"},
+                                  {"url": "https://pbs.twimg.com/media/b.jpg"}],
+                       "mosaic": {"formats": {"jpeg": "https://mosaic.fxtwitter.com/jpeg/8/a/b"}}}}
+    fields = xapi.fields({"code": 200, "tweet": tweet}, "8")
+    assert fields["封面"] == "https://mosaic.fxtwitter.com/jpeg/8/a/b"
+
+
 # ----------------------------------------------------------------------
 # core：oEmbed / 网页读不到时走 fxtwitter
 # ----------------------------------------------------------------------

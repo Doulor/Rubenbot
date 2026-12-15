@@ -54,7 +54,13 @@ def _media(tweet: dict) -> tuple[str, str]:
         parts.append(f"图片 {len(photos)} 张")
     if videos:
         parts.append(f"视频 {len(videos)} 个")
-    cover = _text(photos[0].get("url"), 2000) if photos else ""
+    # pbs.twimg.com 在家里云出口连不上，fxtwitter 的 mosaic 拼图能通；
+    # 多图时优先 mosaic，单图没有 mosaic 才用原图地址。
+    mosaic = media.get("mosaic") if isinstance(media.get("mosaic"), dict) else {}
+    formats = mosaic.get("formats") if isinstance(mosaic.get("formats"), dict) else {}
+    cover = _text(formats.get("jpeg"), 2000)
+    if not cover:
+        cover = _text(photos[0].get("url"), 2000) if photos else ""
     if not cover and videos:
         cover = _text(videos[0].get("thumbnail_url"), 2000)
     return " · ".join(parts), cover
