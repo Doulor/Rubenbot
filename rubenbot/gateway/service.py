@@ -87,7 +87,8 @@ ADAPTER_CALL_TOOL = {
 # 系统提示里的单行指针（不许塞目录全文）
 GATEWAY_GUIDE = (
     "【平台接口】需要调平台接口时，先用 adapter_actions 查目录确认名字与参数，"
-    "再用 adapter_call 调用；给消息贴表情可用 set_msg_emoji_like。"
+    "再用 adapter_call 调用；给消息贴表情可用 set_msg_emoji_like；"
+    "看 QQ 空间说说、给说说点赞/评论也在目录里（qzone_ 开头，搜「空间」）。"
 )
 
 
@@ -186,7 +187,12 @@ class GatewayService:
         catalog = self.catalog_for(adapter)
         if catalog is None:
             return "当前适配器没有接口目录。"
-        entries = catalog.search(keyword, limit=limit)
+        # 能力开关关掉的动作不披露；先放大候选池再过滤，避免被关掉的占满 limit
+        entries = [
+            entry
+            for entry in catalog.search(keyword, limit=max(limit, len(catalog.actions)))
+            if self._capability_block_reason(adapter, entry) is None
+        ][: max(1, int(limit))]
         if not entries:
             return f"没有匹配「{keyword}」的接口。" if keyword else "目录是空的。"
         lines = [f"共 {len(entries)} 个接口（用 action 参数可看单个接口的参数）："]
@@ -198,11 +204,36 @@ class GatewayService:
         catalog = self.catalog_for(adapter)
         if catalog is None:
             return "当前适配器没有接口目录。"
+        entry = catalog.get(name)
+        if entry is not None and self._capability_block_reason(adapter, entry) is not None:
+            return f"没有名为 {name or '（空）'} 的接口。"
         text = catalog.describe(name)
         if text is None:
             # denied 与不存在对模型是同一个答案：不给任何线索
             return f"没有名为 {name or '（空）'} 的接口。"
         return text
+
+    def _capability_block_reason(self, adapter: BaseAdapter, entry: ActionEntry) -> str | None:
+        """动作背后的适配器能力不可用时返回原因；无能力绑定或可用时 None。
+
+        与核心 ``call_capability`` 同一套开关语义：适配器须声明该能力，
+        且 ``adapters.<name>.capabilities.<key>`` 未关闭（默认值取适配器声明）。
+        """
+        capability = entry.capability
+        if not capability:
+            return None
+        declared = set(getattr(adapter, "capabilities", frozenset()) or ())
+        if capability not in declared:
+            return f"当前适配器不支持能力 {capability}。"
+        config_key = (getattr(adapter, "capability_config_keys", None) or {}).get(capability)
+        if config_key:
+            default = (getattr(adapter, "capability_defaults", None) or {}).get(capability, True)
+            if not self.config.adapter_capability_enabled(adapter.name, config_key, default=default):
+                return (
+                    f"能力 {capability} 已在配置中关闭"
+                    f"（adapters.{adapter.name}.capabilities.{config_key}）。"
+                )
+        return None
 
     # ------------------------------------------------------------------
     # 执行
@@ -280,6 +311,20 @@ class GatewayService:
                 now=now,
             )
             return reason
+        blocked = self._capability_block_reason(adapter, entry)
+        if blocked is not None:
+            self.gatekeeper.audit(
+                action=action,
+                source=source,
+                chat_key=chat_key,
+                chat_type=chat_type,
+                params=params,
+                ok=False,
+                reject_reason=blocked,
+                sensitive=entry.risk == RISK_SENSITIVE,
+                now=now,
+            )
+            return blocked
 
         problem = validate_params(entry, params)
         if problem is not None:

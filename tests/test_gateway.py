@@ -705,3 +705,72 @@ def test_chat_tools_still_importable():
     from rubenbot.core import chat_tools
 
     assert isinstance(chat_tools(Config()), list)
+
+
+# ----------------------------------------------------------------------
+# QQ 空间动作：目录披露 + 能力开关门控
+# ----------------------------------------------------------------------
+
+
+class QzoneActionAdapter(ActionAdapter):
+    """带空间能力声明的假适配器（声明与 SnowLuma 本体一致）。"""
+
+    from rubenbot.adapters.snowluma import SnowLumaAdapter as _SnowLuma
+
+    capabilities = _SnowLuma.capabilities
+    capability_config_keys = _SnowLuma.capability_config_keys
+    capability_defaults = _SnowLuma.capability_defaults
+
+
+def test_catalog_qzone_actions(snowluma_catalog):
+    expected = {
+        "qzone_feeds": ("qzone.feeds", RISK_SAFE),
+        "qzone_my_comments": ("qzone.my_comments", RISK_SAFE),
+        "qzone_like": ("qzone.like", RISK_SENSITIVE),
+        "qzone_comment": ("qzone.comment", RISK_SENSITIVE),
+        "qzone_reply": ("qzone.reply", RISK_SENSITIVE),
+    }
+    for name, (capability, risk) in expected.items():
+        entry = snowluma_catalog.get(name)
+        assert entry is not None, name
+        assert entry.capability == capability
+        assert entry.risk == risk
+    assert {item.name for item in snowluma_catalog.search("空间")} >= set(expected)
+
+
+def test_qzone_feeds_callable_by_default_and_gated_by_switch():
+    service, store = make_service(enabled=True)
+    adapter = QzoneActionAdapter()
+    # 只读默认开：目录里能搜到、能调
+    assert "qzone_feeds" in service.list_actions(adapter, keyword="空间")
+    text = run(service.call(adapter, "qzone_feeds", {"uin": 20001, "num": 3}, chat_id="g1"))
+    assert "成功" in text
+    assert adapter.calls == [("qzone_feeds", {"uin": 20001, "num": 3})]
+
+    # 开关关掉后：不披露、详情查不到、直调被拒且留审计
+    service.config.adapters["snowluma"] = {"capabilities": {"feeds": False}}
+    assert "qzone_feeds" not in service.list_actions(adapter, keyword="空间")
+    assert "没有名为" in service.describe_action(adapter, "qzone_feeds")
+    text = run(service.call(adapter, "qzone_feeds", {"uin": 20001}, chat_id="g1"))
+    assert "关闭" in text and "capabilities.feeds" in text
+    assert len(adapter.calls) == 1
+    audit = store.list_gateway_audit()
+    assert audit[0]["action"] == "qzone_feeds" and audit[0]["ok"] == 0
+
+
+def test_qzone_write_actions_need_switch_and_sensitive():
+    service, _store = make_service(enabled=True, allow_sensitive=True)
+    adapter = QzoneActionAdapter()
+    # 写能力默认关（capability_defaults=False）：即使 allow_sensitive 也拒
+    text = run(service.call(adapter, "qzone_like", {"uin": 20001, "tid": "t1"}, chat_id="g1"))
+    assert "关闭" in text and adapter.calls == []
+    # 开关打开但 allow_sensitive 关：敏感门拒
+    service.config.adapters["snowluma"] = {"capabilities": {"like": True}}
+    service.config.gateway.allow_sensitive = False
+    text = run(service.call(adapter, "qzone_like", {"uin": 20001, "tid": "t1"}, chat_id="g1"))
+    assert "敏感" in text and adapter.calls == []
+    # 两道门都开：放行
+    service.config.gateway.allow_sensitive = True
+    text = run(service.call(adapter, "qzone_like", {"uin": 20001, "tid": "t1"}, chat_id="g1"))
+    assert "成功" in text
+    assert adapter.calls == [("qzone_like", {"uin": 20001, "tid": "t1"})]

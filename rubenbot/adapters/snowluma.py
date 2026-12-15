@@ -46,6 +46,15 @@ logger = logging.getLogger(__name__)
 _RECONNECT_MIN = 1.0
 _RECONNECT_MAX = 60.0
 
+# 网关目录里的空间动作名 -> 适配器能力名（发说说走 OneBot 扩展 send_qzone_msg，不在此列）
+_QZONE_ACTIONS = {
+    "qzone_feeds": "qzone.feeds",
+    "qzone_my_comments": "qzone.my_comments",
+    "qzone_like": "qzone.like",
+    "qzone_comment": "qzone.comment",
+    "qzone_reply": "qzone.reply",
+}
+
 
 class SnowLumaAdapter(BaseAdapter):
     """OneBot v11 正向 WS + HTTP API。"""
@@ -285,6 +294,11 @@ class SnowLumaAdapter(BaseAdapter):
         action = str(name or "").strip()
         if not action:
             raise CapabilityError("动作名不能为空")
+        # QQ 空间互动不是 OneBot 接口：目录里的 qzone_* 动作分派到空间能力，
+        # 能力开关由网关按目录的 capability 绑定门控（见 gateway/service.py）
+        capability = _QZONE_ACTIONS.get(action)
+        if capability is not None:
+            return await self._qzone_capability(capability, **dict(params or {}))
         try:
             payload = await self.call_api(action, dict(params or {}))
         except Exception as exc:  # noqa: BLE001 - 网关负责把失败原因回给模型
