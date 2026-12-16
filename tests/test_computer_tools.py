@@ -64,9 +64,13 @@ def test_registration_and_dispatch_are_both_scoped(bot, monkeypatch):
         assert all(label in shown[t]['description'] for t in scoped_tools)
         assert 'recall' in shown
         assert ('mcp__local__test' in shown) == (event is OWNER)
-    for name in ('adapter_call', 'adapter_actions', 'mcp__local__test'):
+    # MCP 是访客沙盒旁路，注册与分派都挡；adapter_* 不归沙盒管，
+    # 这里没开网关，所以不注册、调用回网关未开启（开网关后访客可用 safe 接口）
+    assert 'mcp__local__test' not in definitions(bot, GUEST)
+    assert '不提供' in call(bot, GUEST, 'mcp__local__test', {})
+    for name in ('adapter_call', 'adapter_actions'):
         assert name not in definitions(bot, GUEST)
-        assert '不提供' in call(bot, GUEST, name, {})
+        assert any(text in call(bot, GUEST, name, {}) for text in ('网关未开启', '不可查询网关目录'))
     assert not COMPUTER_TOOLS.intersection(definitions(bot, None))
     bot.config.computer.enabled = False
     assert not COMPUTER_TOOLS.intersection(definitions(bot, OWNER))
