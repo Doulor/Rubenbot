@@ -962,6 +962,13 @@ def test_lyrics_works_for_unplayable_vip_song():
     """VIP 曲目点不了歌，但歌词查得到：查歌词不该被探活过滤挡住。"""
     net = FakeNet(netease=netease_payload((1, "晴天", "周杰伦")), unplayable_ids={"1"})
     player, adapter, _ = make_player(net=net)
+    # Pillow 是正式依赖、环境里又有 CJK 字体时歌词会渲染成图发；
+    # 本用例只验「VIP 曲目歌词查得到」，固定走文本路断言内容。
+    class NoRenderer:
+        available = False
+
+    player.renderer = NoRenderer()
+    player.sender.renderer = NoRenderer()
 
     def handler(request):
         url = str(request.url)

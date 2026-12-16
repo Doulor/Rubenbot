@@ -57,9 +57,23 @@ def audit(bot):
 
 
 def test_default_wait_covers_measured_p95(config):
-    # 实测视觉描述 6.0 / 6.3 / 9.4 / 12.5 秒（单张到 13.4 秒）；默认上限须覆盖，
-    # 不能回到旧版 5 秒硬预算。
-    assert config.stickers.vision_wait_seconds >= 13.4
+    # 2026-12-16 线上实测视觉描述成功耗时 24–34 秒，旧默认 15 秒大半等不到，
+    # bot 按「没图」回复。私聊默认须覆盖实测上限，群聊保持克制但高于旧值。
+    assert config.stickers.vision_wait_private_seconds >= 34
+    assert 15 < config.stickers.vision_wait_seconds < config.stickers.vision_wait_private_seconds
+
+
+def test_vision_wait_splits_private_and_group(bot):
+    # 私聊图就是话头本身等久一点；群聊不等太久拖住整轮。
+    assert bot.sticker_behavior.vision_wait_for(is_group=False) == 45.0
+    assert bot.sticker_behavior.vision_wait_for(is_group=True) == 20.0
+
+
+def test_describe_timeout_covers_measured_latency():
+    # 成功耗时贴着旧 30 秒上限，约一半 vision_model_timeout；上限须留足余量。
+    from rubenbot.sticker_behavior import DESCRIBE_TIMEOUT
+
+    assert DESCRIBE_TIMEOUT >= 60.0
 
 
 def test_triggered_image_waits_for_description_and_replies_content(bot, store):

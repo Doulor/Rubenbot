@@ -53,7 +53,7 @@ MAX_SELECT_CANDIDATES = 50
 MAX_QUERY_CHARS = 300
 # 二级文本选择与描述生成的等待上限（秒）
 SELECT_TIMEOUT = 15.0
-DESCRIBE_TIMEOUT = 30.0
+DESCRIBE_TIMEOUT = 60.0
 EMBEDDINGS_NAME = "embeddings.json"
 EMBEDDINGS_VERSION = 1
 # 启动补描述每批条数：串行跑，避免一次性对上百张表情并发打视觉模型
@@ -62,7 +62,8 @@ DESCRIBE_BACKFILL_BATCH = 10
 DOWNLOAD_TIMEOUT = 10.0
 _DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 # 识图时序默认值：与 StickerConfig 保持一致，供注入的简易配置（测试/插件）回退
-_DEFAULT_VISION_WAIT = 15.0
+_DEFAULT_VISION_WAIT = 20.0
+_DEFAULT_VISION_WAIT_PRIVATE = 45.0
 _DEFAULT_FETCH_RETRIES = 1
 _DEFAULT_FETCH_BACKOFF = 0.4
 _DEFAULT_IMAGE_MAX_SIDE = 1024
@@ -470,6 +471,15 @@ class StickerBehavior:
     @property
     def vision_wait_seconds(self) -> float:
         return _float_setting(self.config, "vision_wait_seconds", _DEFAULT_VISION_WAIT)
+
+    @property
+    def vision_wait_private_seconds(self) -> float:
+        return _float_setting(
+            self.config, "vision_wait_private_seconds", _DEFAULT_VISION_WAIT_PRIVATE)
+
+    def vision_wait_for(self, *, is_group: bool) -> float:
+        """裁定等视觉描述的上限：私聊图就是话头本身，等久一点；群聊克制。"""
+        return self.vision_wait_seconds if is_group else self.vision_wait_private_seconds
 
     @property
     def fetch_retries(self) -> int:

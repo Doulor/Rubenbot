@@ -262,10 +262,11 @@ class VerdictMixin:
                 trigger_visual_ids.add(target.id)
         visual_wait: dict[str, Any] | None = None
         if trigger_visual_ids:
-            # 每张图从自己入库那时起算上限（实测描述 5.5–13.4 秒），
-            # 不把「等图」变成所有消息的全局硬延迟。
+            # 每张图从自己入库那时起算上限（2026-12-16 实测描述 24–34 秒：
+            # 私聊等 45 秒、群聊等 20 秒），不把「等图」变成全局硬延迟。
             report = await self.sticker_behavior.wait_for_visuals(
-                trigger_visual_ids, timeout=self.sticker_behavior.vision_wait_seconds,
+                trigger_visual_ids,
+                timeout=self.sticker_behavior.vision_wait_for(is_group=event.is_group),
             )
             # 真的为在途描述等过，或出现超时/拉取失败/压根没请求时才留痕；
             # 本来就有描述（适配器自带说明等）不写一条无信息量的等待记录。

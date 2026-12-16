@@ -1,10 +1,13 @@
 """识图前预处理：文件头尺寸、按需下采样、压缩失败与原图回退。"""
 
 import asyncio
+import io
 import struct
 import zlib
 
-from rubenbot.vision_image import image_size, needs_shrink, prepare_image
+import pytest
+
+from rubenbot.vision_image import _encode_with_pillow, image_size, needs_shrink, prepare_image
 
 
 def png(width: int, height: int) -> bytes:
@@ -88,3 +91,64 @@ def test_prepare_image_keeps_original_when_shrunk_is_larger():
     data = png(2000, 1000)
     result, mime = run(prepare_image(data, ".png", max_side=1024, quality=80, encoder=encoder))
     assert result is data and mime == "image/png"
+
+
+# ---- Pillow 真压缩（正式依赖；没装的环境跳过，线上靠 pyproject 保证）----
+
+PIL = pytest.importorskip("PIL")
+from PIL import Image  # noqa: E402
+
+
+def _photo(width: int, height: int, color=(200, 30, 30)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buffer, format="JPEG", quality=95)
+    return buffer.getvalue()
+
+
+def test_pillow_shrinks_large_photo_to_max_side():
+    # 多萝教材照片那种 1080×2400 长图：长边压到上限内、转 JPEG、体积大降。
+    data = _photo(1080, 2400)
+    result, mime = run(prepare_image(data, ".jpg", max_side=1024, quality=80))
+    assert mime == "image/jpeg"
+    with Image.open(io.BytesIO(result)) as shrunk:
+        assert max(shrunk.size) == 1024
+        assert shrunk.format == "JPEG"
+
+
+def test_pillow_keeps_small_image_unscaled():
+    # 小图不放大也不重编码，原样送。
+    data = _photo(320, 200)
+    result, mime = run(prepare_image(data, ".jpg", max_side=1024, quality=80))
+    assert result is data and mime == "image/jpeg"
+
+
+def test_pillow_bad_bytes_fall_back_to_original():
+    # 坏字节（体积大到触发压缩）：Pillow 编码失败退回原图，绝不丢图。
+    garbage = b"\xff\xd8" + b"x" * 2_000_000
+    assert run(_encode_with_pillow(garbage, 1024, 80)) is None
+    result, _mime = run(prepare_image(garbage, ".jpg", max_side=1024, quality=80))
+    assert result is garbage
+
+
+def test_pillow_gif_uses_first_frame():
+    buffer = io.BytesIO()
+    first = Image.new("RGB", (64, 64), (255, 0, 0))
+    second = Image.new("RGB", (64, 64), (0, 0, 255))
+    first.save(buffer, format="GIF", save_all=True, append_images=[second])
+    shrunk = run(_encode_with_pillow(buffer.getvalue(), 1024, 80))
+    assert shrunk is not None
+    with Image.open(io.BytesIO(shrunk)) as frame:
+        assert frame.format == "JPEG"
+        red, _green, blue = frame.convert("RGB").getpixel((32, 32))
+    assert red > 200 and blue < 60  # 第一帧的红色，不是第二帧的蓝色
+
+
+def test_pillow_transparent_png_flattens_on_white():
+    buffer = io.BytesIO()
+    Image.new("RGBA", (2000, 100), (0, 0, 0, 0)).save(buffer, format="PNG")
+    # 直接测 Pillow 通道：纯色透明 PNG 本身体积极小，prepare_image 会因
+    # 「压完反而更大」保留原图，那是另一条已测过的规则。
+    result = run(_encode_with_pillow(buffer.getvalue(), 1024, 80))
+    assert result is not None
+    with Image.open(io.BytesIO(result)) as flat:
+        assert flat.convert("RGB").getpixel((10, 10))[0] > 240  # 白底，不是黑块

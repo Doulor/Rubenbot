@@ -425,13 +425,15 @@ stickers:
   max_file_bytes: 8388608
   # ---- 识图时序（图片入库描述与裁定等待；与表情开关无关，始终生效）----
   # 触发消息本身是图时，裁定最多等这么久（每张图从入库起算）等视觉描述落库。
-  # 实测描述 6.0–13.4 秒；等满仍无描述按缺失裁定，后台继续回写。
-  vision_wait_seconds: 15
+  # 2026-12-16 线上实测描述成功耗时 24–34 秒：群聊 20 秒保持克制，
+  # 私聊图就是话头本身，单独放宽到 45 秒；等满仍无按缺失裁定，后台继续回写。
+  vision_wait_seconds: 20
+  vision_wait_private_seconds: 45
   # 图片字节（QQ 媒体链接等）拉取失败的有限重试次数与退避（秒）。
   vision_fetch_retries: 1
   vision_fetch_backoff_seconds: 0.4
   # 送视觉模型前按需下采样：长边上限（像素，0 表示不压缩）与 JPEG 质量（30–95）。
-  # 需要可选依赖 Pillow，没有时用系统 ffmpeg，都没有就按原图送。
+  # Pillow 是正式依赖、优先使用；不可用时退系统 ffmpeg，再不行按原图送。
   vision_image_max_side: 1024
   vision_image_quality: 80
   # 描述向量检索（可选）：base_url 与 model 都填才启用；留空时直接交给 fast 角色

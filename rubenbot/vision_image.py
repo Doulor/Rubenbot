@@ -4,12 +4,9 @@
 一件事：图片长边超过上限（或字节数偏大）时，缩到 ``max_side`` 以内并重新
 编码成 JPEG，再交给视觉模型；能看清字、图和常见截图即可，不追求原图质量。
 
-压缩是**可选能力**，不引入核心依赖：
-
-1. 装了 Pillow 就用它（按需导入，没装不影响启动）；
-2. 否则用系统里的 ``ffmpeg``（家里云自带）；
-3. 都没有、或压缩失败时，原样返回原图——宁可不压，也不能因为压缩把识图
-   搞坏。
+Pillow 是正式依赖、优先使用（2026-12-16 起；此前只靠系统 ffmpeg，
+压缩是否生效取决于部署环境，不可控）。Pillow 不可用时退系统 ``ffmpeg``；
+都失败时原样返回原图——宁可不压，也不能因为压缩把识图搞坏。
 
 参数来自 ``stickers.vision_image_max_side`` / ``vision_image_quality``；
 ``max_side <= 0`` 表示不压缩。图片格式识别不清、尺寸未知时按字节数判断，
@@ -165,6 +162,11 @@ def _pillow_shrink(data: bytes, side: int | None, quality: int) -> bytes:
 
     resampling = getattr(getattr(Image, "Resampling", Image), "LANCZOS", None)
     with Image.open(io.BytesIO(data)) as image:
+        # 动图只取第一帧：描述静态画面即可，不为动画多付像素。
+        try:
+            image.seek(0)
+        except EOFError:
+            pass
         image.load()
         if side and max(image.size) > side:
             if resampling is not None:

@@ -64,7 +64,9 @@ class LyricsRenderer:
 
     @property
     def available(self) -> bool:
-        if not self.font_path:
+        # Pillow 升为正式依赖后光看 import 不够：字体路径不存在同样不可用，
+        # 否则 available 为真、render 却恒返回 None，调用方白走图片路。
+        if not self.font_path or not Path(self.font_path).is_file():
             return False
         try:
             import PIL  # noqa: F401 - 只有装了 Pillow 才能出图

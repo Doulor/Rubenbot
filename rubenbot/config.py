@@ -887,13 +887,16 @@ class StickerConfig:
     max_file_bytes: int = 8 * 1024 * 1024
     # ---- 识图时序（入库描述与裁定等待；与表情开关无关，始终生效）----
     # 触发消息本身含图时，裁定最多等这么久（每张图从自己入库时算起）等描述落库。
-    # 实测视觉描述 6.0–13.4 秒，默认留到 15 秒；等满仍无描述按缺失裁定。
-    vision_wait_seconds: float = 15.0
+    # 2026-12-16 线上实测视觉描述成功耗时 24–34 秒（旧默认 15 秒大半等不到，
+    # bot 按「没图」回复）：群聊默认 20 秒保持克制，私聊图就是话头本身，
+    # 单独放宽到 45 秒；等满仍无描述按缺失裁定，后台继续回写。
+    vision_wait_seconds: float = 20.0
+    vision_wait_private_seconds: float = 45.0
     # 图片字节拉取失败后的重试次数与退避（QQ 媒体链接偶发拉不下来）。
     vision_fetch_retries: int = 1
     vision_fetch_backoff_seconds: float = 0.4
     # 送视觉模型前按需下采样：长边上限（像素，0 表示不压缩）与 JPEG 质量。
-    # 可选依赖 Pillow 优先，没有时用系统 ffmpeg；都没有就按原图送。
+    # Pillow 是正式依赖、优先使用；不可用时退系统 ffmpeg，再不行按原图送。
     vision_image_max_side: int = 1024
     vision_image_quality: int = 80
     # 描述 embedding 检索（OpenAI 兼容 /embeddings）。base_url 与 model
@@ -922,8 +925,13 @@ class StickerConfig:
             self.max_file_bytes = 8 * 1024 * 1024
         self.max_file_bytes = int(self.max_file_bytes)
         if isinstance(self.vision_wait_seconds, bool) or not isinstance(self.vision_wait_seconds, (int, float)):
-            self.vision_wait_seconds = 15.0
+            self.vision_wait_seconds = 20.0
         self.vision_wait_seconds = max(0.0, float(self.vision_wait_seconds))
+        if isinstance(self.vision_wait_private_seconds, bool) or not isinstance(
+            self.vision_wait_private_seconds, (int, float)
+        ):
+            self.vision_wait_private_seconds = 45.0
+        self.vision_wait_private_seconds = max(0.0, float(self.vision_wait_private_seconds))
         if isinstance(self.vision_fetch_retries, bool) or not isinstance(self.vision_fetch_retries, int):
             self.vision_fetch_retries = 1
         self.vision_fetch_retries = min(3, max(0, self.vision_fetch_retries))

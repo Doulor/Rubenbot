@@ -52,8 +52,8 @@ def test_single_waits_before_planner_and_labels_history(bot, store, monkeypatch)
     wait, contents = judge(bot, [event], 0, complete, monkeypatch)
     wait.assert_awaited_once()
     assert set(wait.await_args.args[0]) == {event.raw_message_id}
-    # 等待上限按实测 p95 拉长到 15 秒：触发图本身就是话头，值得等描述落库。
-    assert wait.await_args.kwargs['timeout'] == 15.0
+    # 群聊等待上限按 2026-12-16 实测（描述 24–34 秒）拉长到 20 秒：触发图本身就是话头，值得等描述落库。
+    assert wait.await_args.kwargs['timeout'] == 20.0
     for text, visual in [('看这个 [图片]', '三只猫'), ('昨天的图 [图片]', '两棵树')]:
         row, = [part for part in contents if visual in part]
         assert text in row and '非发言' in row.split(text, 1)[1].split(visual, 1)[0]
@@ -100,7 +100,7 @@ def test_batch_waits_once_for_every_ref_and_attributes_visuals(bot, store, monke
     wait.assert_awaited_once()
     # 本批带图的流水；被回复的图已有描述且不在途，不再为它等。
     assert set(wait.await_args.args[0]) == {events[0].raw_message_id, events[2].raw_message_id}
-    assert wait.await_args.kwargs['timeout'] == 15.0
+    assert wait.await_args.kwargs['timeout'] == 20.0
     batch, = [part for part in contents if part.startswith('【本批消息')]
     peer, primary = batch.split('发言人：甲', 1)
     assert '发言人：乙' in peer and '绿色按钮' in peer and '挥手的小人' in peer and '非发言' in peer
@@ -159,12 +159,12 @@ def _with_wait(config, seconds):
 def test_timeout_proceeds_with_placeholder(bot, monkeypatch):
     async def wait_until_deadline(ids, *, timeout):
         # 模拟后台识图没有在上限内产出：接口到期正常返回。
-        assert timeout == 15.0
+        assert timeout == 20.0
 
     event = message('[图片]')
     wait, contents = judge(bot, [event], 8.0, wait_until_deadline, monkeypatch)
     wait.assert_awaited_once()
-    assert wait.await_args.kwargs['timeout'] == 15.0
+    assert wait.await_args.kwargs['timeout'] == 20.0
     assert any(part.endswith('[图片]') for part in contents)
     assert not any('非发言' in part for part in contents)
 

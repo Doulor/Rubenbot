@@ -15,6 +15,10 @@
 
 ### Fixed
 
+- **私聊连发照片 bot 回「图都没加载出来」**：2026-12-16 16:17 机主私聊连发 7 张教材目录照片，bot 按没图回复。日志实测：图片感知成功耗时 24–34 秒，重启以来成功 79 次、失败 71 次（`planner_timeout` 50 次）。三个叠加的时限问题：视觉请求超时 `DESCRIBE_TIMEOUT` 30 秒贴着成功耗时、约一半 `vision_model_timeout`；裁定只等 15 秒描述，描述没落库就按缺失回复；压缩此前只靠部署环境自带的 ffmpeg（家里云实测 1.8 MB 照片压到约 55 KB 本身是通的，但是否生效取决于环境、不可控）。现在：`DESCRIBE_TIMEOUT` 放宽到 60 秒；等待分私聊/群聊——私聊图就是话头本身，`stickers.vision_wait_private_seconds` 默认 45 秒，群聊 `stickers.vision_wait_seconds` 默认 20 秒保持克制；Pillow 升为正式依赖优先压缩（长边默认 1024、转 RGB 透明铺白、JPEG 质量 80、GIF 取第一帧、小图不放大），失败退 ffmpeg、再不行原图送，绝不因压缩丢图。多图并发已有信号量限流（4 并发），未改。用例见 `tests/test_vision_image.py`（Pillow 真压缩：大图缩、小图不变、坏字节回退、GIF 首帧、透明铺白）与 `tests/test_vision_timing.py`（私聊/群聊等待分流、描述超时下限）。
+  - **机主验收用例**：私聊连发几张照片问 bot 图里是什么，应在约一分钟内按图内容回复，不再说图没加载出来；群里发图 @ bot，回复不被等图拖过 20 秒。
+
+
 - **X 单图推文封面抓不到**：多图封面已走 fxtwitter mosaic，但单图与视频缩略图没有 mosaic，封面还是 `pbs.twimg.com` 原址，家里云出口连不上、封面抓取必超时。2026-12-16 家里云实测：pbs 直连超时、mosaic 单图拼法 530、vxtwitter 与 `d.fxtwitter.com` 都只给回 pbs 原址；weserv 图片代理 `images.weserv.nl/?url=pbs.twimg.com/media/<id>.jpg&w=1024` 返回 200 image/jpeg（约 2.9 秒、334 KB，在封面 6 秒 / 4 MiB 上限内）。现在 `rubenbot/linkparse/xapi.py` 把 pbs 封面改走 weserv 并限宽 1024（去掉 `?name=orig` 原图参数），多图仍优先 mosaic，非 pbs 地址原样保留。用例见 `tests/test_link_x_fxtwitter.py`（单图、视频缩略图、非 pbs 三条）。
   - **机主验收用例**：在群里发一条只有一张图的 X 推文链接，展开卡片应带封面图，不再出现「封面抓不到」。
 

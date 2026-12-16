@@ -336,6 +336,7 @@ def structured_config(config: Config) -> dict[str, Any]:
             "embedding_refresh_seconds": config.stickers.embedding_refresh_seconds,
             # 识图时序：触发图等描述的时限、字节重试与送视觉前的压缩
             "vision_wait_seconds": config.stickers.vision_wait_seconds,
+            "vision_wait_private_seconds": config.stickers.vision_wait_private_seconds,
             "vision_fetch_retries": config.stickers.vision_fetch_retries,
             "vision_fetch_backoff_seconds": config.stickers.vision_fetch_backoff_seconds,
             "vision_image_max_side": config.stickers.vision_image_max_side,
@@ -1199,6 +1200,7 @@ def _validate_stickers(section: dict[str, Any], v: _Validator) -> dict[str, Any]
             out["embedding_refresh_seconds"] = float(value)
     # 识图时序：等待上限、拉取重试与压缩参数
     for key, minimum, maximum in (("vision_wait_seconds", 0, 120),
+                                  ("vision_wait_private_seconds", 0, 180),
                                   ("vision_fetch_backoff_seconds", 0, 5)):
         if key in section:
             value = v.number(section[key], f"stickers.{key}", minimum=minimum, maximum=maximum)

@@ -16,6 +16,7 @@ dependencies = [
     "PyYAML>=6",
     "mcp>=1.30,<2",
     "feedparser>=6",
+    "Pillow>=10",
 ]
 
 [project.optional-dependencies]
