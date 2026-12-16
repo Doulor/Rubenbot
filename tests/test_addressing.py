@@ -46,7 +46,11 @@ def test_scoped_reply_resolution_and_dedup(config, store):
     asyncio.run(bot._record(quoted, now))
     assert not quoted.reply_sender_id and not bot._reply_target_section(quoted)
     messages = asyncio.run(bot.build_context(quoted, now=now))
-    assert all('其他会话的内容' not in m['content'] for m in messages)
+    # 跨会话记忆无墙：自己在别处说过的话可以带出处进上下文；
+    # 但回复指向仍按会话隔离——别处同 id 的消息不能被当成本会话被引用的那条。
+    joined = '\n'.join(m['content'] for m in messages)
+    assert '其他会话的内容' in joined and '我最近在别处做过的事' in joined
+    assert not quoted.reply_sender_id
     store.add_raw_message(platform='recording', chat_id='room', sender_id='B', sender_name='阿乙',
                           text='这个', platform_msg_id='m', ts=now)
     asyncio.run(bot._record(quoted, now + 1))
