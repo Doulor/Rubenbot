@@ -9,8 +9,12 @@
   目录的渐进披露；
 - :meth:`GatewayService.call`：闸门 → 执行 → 审计，结果/错误摘要回模型。
 
-注册条件（三个同时满足）：配置 ``gateway.enabled``、当前适配器有目录、
-会话显式开放或私聊发送者在机主白名单内。
+注册条件：配置 ``gateway.enabled``、当前适配器有动作通道与目录。
+风险分级决定每个动作在当前会话能不能用：safe 各会话默认开放（像真人
+拿着手机玩 QQ，传话、贴表情、查信息不用先申请）；sensitive 只在机主
+私聊或 ``enabled_conversations`` 名单会话、且 ``allow_sensitive`` 打开时
+可用；denied 不可见不可调。``delete_msg`` 例外：目标由当前会话台账与
+作者身份在闸门里核验，普通会话也可见可调。
 """
 
 from __future__ import annotations
@@ -117,16 +121,18 @@ class GatewayService:
         chat_type: str = "group",
         sender_id: str = "",
     ) -> bool:
-        """工具注册的总条件：开关、目录、适配器能力、会话白名单。"""
+        """工具注册的总条件：总开关、适配器动作通道、目录。
+
+        会话不再是注册门槛：safe 动作各会话默认可用，sensitive 由
+        :meth:`sensitive_allowed` 按会话逐个动作判定。
+        """
         if not self.config.gateway.enabled:
             return False
         if adapter is None or not adapter.supports_actions():
             return False
-        if self.catalog_for(adapter) is None:
-            return False
-        return self.conversation_allowed(adapter, chat_id=chat_id, chat_type=chat_type, sender_id=sender_id)
+        return self.catalog_for(adapter) is not None
 
-    def conversation_allowed(
+    def sensitive_allowed(
         self,
         adapter: BaseAdapter | str | None,
         *,
@@ -134,19 +140,34 @@ class GatewayService:
         chat_type: str = "group",
         sender_id: str = "",
     ) -> bool:
-        """会话是否在允许范围：私聊主人恒可；其余必须在 enabled_conversations 里。
+        """当前会话能不能用 sensitive 动作。
 
-        白名单为空时群聊一律不放行（默认拒绝）：打开总开关不该等于把平台
-        接口暴露到所有群里，要开哪个群就显式写进名单。
+        ``allow_sensitive`` 是总开关（关时一律不可用，撤回特例除外）；
+        打开后也只放行机主私聊与 ``enabled_conversations`` 名单会话，
+        普通会话里谁使唤都不行（取 Cookie、踢人、禁言都在这一级）。
         """
+        if not self.config.gateway.allow_sensitive:
+            return False
         name = adapter if isinstance(adapter, str) else getattr(adapter, "name", "")
         name = str(name or "")
         if chat_type == "private" and is_host_account(self.config.computer, name, sender_id):
             return True
         allowed = set(self.config.gateway.enabled_conversations)
-        if not allowed:
-            return False
         return f"{name}:{chat_id}" in allowed or str(chat_id) in allowed
+
+    @staticmethod
+    def _entry_visible(entry: ActionEntry, *, sensitive_ok: bool) -> bool:
+        """动作在当前会话是否披露/可调：denied 永不；sensitive 看会话权限。
+
+        ``delete_msg`` 虽标 sensitive，但闸门只认当前会话台账里的目标与
+        作者/机主身份，普通会话撤回自己刚发的消息是真人日常动作，放行
+        到闸门判定，不在这里一刀切。
+        """
+        if entry.risk == RISK_DENIED:
+            return False
+        if entry.risk == RISK_SENSITIVE and not sensitive_ok:
+            return entry.name == "delete_msg"
+        return True
 
     def tools(
         self,
@@ -166,7 +187,14 @@ class GatewayService:
         if not self.available(adapter, chat_id=chat_id, chat_type=chat_type, sender_id=sender_id):
             return []
         catalog = self.catalog_for(adapter)
-        return [entry.capability_note for entry in catalog.visible() if entry.capability_note]
+        sensitive_ok = self.sensitive_allowed(
+            adapter, chat_id=chat_id, chat_type=chat_type, sender_id=sender_id
+        )
+        return [
+            entry.capability_note
+            for entry in catalog.visible()
+            if entry.capability_note and self._entry_visible(entry, sensitive_ok=sensitive_ok)
+        ]
 
     def guide(self, adapter: BaseAdapter | None, *, chat_id: str = "", chat_type: str = "group", sender_id: str = "") -> str:
         """系统提示里的一行指针；工具不可用时为空。"""
@@ -182,16 +210,27 @@ class GatewayService:
     # ------------------------------------------------------------------
 
     def list_actions(
-        self, adapter: BaseAdapter, *, keyword: str = "", limit: int = 30
+        self,
+        adapter: BaseAdapter,
+        *,
+        keyword: str = "",
+        limit: int = 30,
+        chat_id: str = "",
+        chat_type: str = "group",
+        sender_id: str = "",
     ) -> str:
         catalog = self.catalog_for(adapter)
         if catalog is None:
             return "当前适配器没有接口目录。"
-        # 能力开关关掉的动作不披露；先放大候选池再过滤，避免被关掉的占满 limit
+        sensitive_ok = self.sensitive_allowed(
+            adapter, chat_id=chat_id, chat_type=chat_type, sender_id=sender_id
+        )
+        # 能力开关关掉的、当前会话无权用的动作不披露；先放大候选池再过滤
         entries = [
             entry
             for entry in catalog.search(keyword, limit=max(limit, len(catalog.actions)))
-            if self._capability_block_reason(adapter, entry) is None
+            if self._entry_visible(entry, sensitive_ok=sensitive_ok)
+            and self._capability_block_reason(adapter, entry) is None
         ][: max(1, int(limit))]
         if not entries:
             return f"没有匹配「{keyword}」的接口。" if keyword else "目录是空的。"
@@ -200,12 +239,27 @@ class GatewayService:
             lines.append(f"- {entry.name}：{entry.summary or '（无说明）'}")
         return "\n".join(lines)
 
-    def describe_action(self, adapter: BaseAdapter, name: str) -> str:
+    def describe_action(
+        self,
+        adapter: BaseAdapter,
+        name: str,
+        *,
+        chat_id: str = "",
+        chat_type: str = "group",
+        sender_id: str = "",
+    ) -> str:
         catalog = self.catalog_for(adapter)
         if catalog is None:
             return "当前适配器没有接口目录。"
         entry = catalog.get(name)
-        if entry is not None and self._capability_block_reason(adapter, entry) is not None:
+        sensitive_ok = self.sensitive_allowed(
+            adapter, chat_id=chat_id, chat_type=chat_type, sender_id=sender_id
+        )
+        if entry is not None and (
+            not self._entry_visible(entry, sensitive_ok=sensitive_ok)
+            or self._capability_block_reason(adapter, entry) is not None
+        ):
+            # 无权用的 sensitive 与不存在同一个答案：不给线索
             return f"没有名为 {name or '（空）'} 的接口。"
         text = catalog.describe(name)
         if text is None:
@@ -281,8 +335,6 @@ class GatewayService:
         catalog = self.catalog_for(adapter)
         if catalog is None:
             return unavailable("当前适配器没有接口目录。")
-        if not self.conversation_allowed(adapter, chat_id=chat_id, chat_type=chat_type, sender_id=requester):
-            return unavailable("这个会话不在网关允许范围内。")
         entry = catalog.get(action)
         if entry is None:
             # 不存在与 denied 对模型是同一个答案：不泄露被禁动作
@@ -299,6 +351,25 @@ class GatewayService:
             return f"没有名为 {action or '（空）'} 的接口。"
         if entry.risk == RISK_DENIED:
             reason = "这个接口被禁止调用（账号破坏性操作）。"
+            self.gatekeeper.audit(
+                action=action,
+                source=source,
+                chat_key=chat_key,
+                chat_type=chat_type,
+                params=params,
+                ok=False,
+                reject_reason=reason,
+                sensitive=True,
+                now=now,
+            )
+            return reason
+        if not self._entry_visible(
+            entry,
+            sensitive_ok=self.sensitive_allowed(
+                adapter, chat_id=chat_id, chat_type=chat_type, sender_id=requester
+            ),
+        ):
+            reason = "这是敏感操作，这个会话没有开放敏感接口。"
             self.gatekeeper.audit(
                 action=action,
                 source=source,

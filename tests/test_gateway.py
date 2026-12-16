@@ -292,7 +292,7 @@ class PlainAdapter(ActionAdapter):
 def make_service(store=None, **gateway) -> tuple[GatewayService, MemoryStore]:
     store = store or MemoryStore(":memory:")
     cfg = Config()
-    # 群聊默认是拒绝的（白名单为空不放行），测试默认把 g1 加进白名单
+    # 名单只管 sensitive；测试默认把 g1 列进去，敏感用例不用逐个配
     gateway.setdefault("enabled_conversations", ["snowluma:g1"])
     cfg.gateway = GatewayConfig(**gateway)
     return GatewayService(store, cfg), store
@@ -446,21 +446,23 @@ def test_self_recall_keeps_gateway_limits_and_records_platform_failures():
     assert [(r['ok'], r['sensitive']) for r in store.list_gateway_audit()] == [(0, 0), (0, 0), (1, 0), (0, 0)]
 
 
-def test_recall_respects_gateway_and_chat_switches():
+def test_recall_respects_gateway_switch_but_not_conversation_list():
     service, store = make_service(enabled=False, enabled_conversations=[])
     adapter = ActionAdapter()
     store.add_raw_message(platform='snowluma', chat_id='g1', sender_id='__bot__', text='发错了', platform_msg_id='72')
-    for enabled, reason in [(False, '未开启'), (True, '允许范围')]:
-        service.config.gateway.enabled = enabled
-        text = run(service.call(adapter, 'delete_msg', {'message_id': 72}, chat_id='g1'))
-        assert reason in text
-    assert not adapter.calls
+    text = run(service.call(adapter, 'delete_msg', {'message_id': 72}, chat_id='g1'))
+    assert '未开启' in text and not adapter.calls
+    # 名单只管 sensitive：普通会话撤回自己刚发的消息不用先申请
+    service.config.gateway.enabled = True
+    text = run(service.call(adapter, 'delete_msg', {'message_id': 72}, chat_id='g1'))
+    assert '成功' in text
+    assert adapter.calls == [('delete_msg', {'message_id': 72})]
     assert len(store.list_gateway_audit()) == 2
 
 
-def test_recall_note_is_generated_from_available_catalog_without_granting_tools(store):
+def test_recall_note_is_generated_from_available_catalog(store):
     bot, adapter = make_bot(store, ScriptedLLM(), enabled=True)
-    bot.config.computer.enabled = True  # 访客能走聊天撤回路径，不能拿到原始工具。
+    bot.config.computer.enabled = True  # 访客会话也生成撤回说明（safe 日常动作）。
     event = group_event()
     def notes():
         return {n.title: n for n in bot.capability_notes(event)}
@@ -469,9 +471,10 @@ def test_recall_note_is_generated_from_available_catalog_without_granting_tools(
     assert note.summary == '我能撤回自己刚在私聊发的消息。'
     assert note.evidence == ('snowluma:delete_msg:docs/gateway-e2e-results.md#D′5–D′7',)
     assert '回复的是哪条' in note.detail
-    assert 'adapter_call' not in [tool['function']['name'] for tool in bot.tool_definitions(event)]
-    event.chat_id = '未开放的群'
-    assert '撤回消息' not in notes()
+    # 普通会话也有网关工具，撤回说明与工具一致
+    assert 'adapter_call' in [tool['function']['name'] for tool in bot.tool_definitions(event)]
+    event.chat_id = '普通群'
+    assert '撤回消息' in notes()
     event.chat_id = 'g1'
     bot.config.gateway.enabled = False
     assert '撤回消息' not in notes()
@@ -531,24 +534,24 @@ def test_service_disabled_gateway_returns_text():
 
 
 def test_tool_registration_gate():
-    service, _ = make_service(enabled=True, enabled_conversations=["snowluma:g_allowed"])
+    service, _ = make_service(enabled=True, enabled_conversations=[])
     adapter = ActionAdapter()
-    # 会话号不是发送者凭证，只有事件携带白名单账号才免显式配置。
-    service.config.computer.whitelist = ['snowluma:owner']
-    assert service.tools(adapter, chat_id="owner", chat_type="private") == []
-    assert [tool["function"]["name"] for tool in service.tools(adapter, chat_id="dm", chat_type="private", sender_id="owner")] == [
-        "adapter_actions",
-        "adapter_call",
-    ]
-    # 群聊不在白名单：不给
-    assert service.tools(adapter, chat_id="g_other") == []
-    # 在白名单：给
-    assert service.tools(adapter, chat_id="g_allowed")
+    # safe 接口各会话默认开放：普通私聊、普通群聊都给工具，
+    # sensitive 在调用与目录披露时按会话过滤，不靠不给工具实现。
+    for kwargs in (
+        {"chat_id": "guest_dm", "chat_type": "private", "sender_id": "guest"},
+        {"chat_id": "g_other"},
+        {"chat_id": "dm", "chat_type": "private", "sender_id": "owner"},
+    ):
+        assert [tool["function"]["name"] for tool in service.tools(adapter, **kwargs)] == [
+            "adapter_actions",
+            "adapter_call",
+        ]
     # 适配器没有动作通道：不给
-    assert service.tools(PlainAdapter(), chat_id="g_allowed") == []
+    assert service.tools(PlainAdapter(), chat_id="g_other") == []
     # 关掉总开关：全面不给
     service.config.gateway.enabled = False
-    assert service.tools(adapter, chat_id="g_allowed") == []
+    assert service.tools(adapter, chat_id="g_other") == []
 
 
 def test_tools_are_openai_shape():
@@ -560,12 +563,13 @@ def test_tools_are_openai_shape():
 def test_guide_is_single_line_and_only_when_available():
     service, _ = make_service(enabled=True, enabled_conversations=[])
     adapter = ActionAdapter()
-    service.config.computer.whitelist = ['snowluma:owner']
-    assert not service.guide(adapter, chat_id="owner", chat_type="private", sender_id="guest")
-    guide = service.guide(adapter, chat_id="dm", chat_type="private", sender_id="owner")
+    # 普通会话也给指针：它得知道自己能传话、贴表情
+    guide = service.guide(adapter, chat_id="guest_dm", chat_type="private", sender_id="guest")
     assert guide.count("\n") == 0
     assert "adapter_actions" in guide and "set_msg_emoji_like" in guide
-    assert service.guide(adapter, chat_id="g1") == ""  # 群聊未开
+    assert service.guide(adapter, chat_id="g1")
+    service.config.gateway.enabled = False
+    assert service.guide(adapter, chat_id="g1") == ""
 
 
 # ----------------------------------------------------------------------
@@ -606,19 +610,22 @@ def test_core_tool_definitions_include_gateway_when_enabled():
     assert "adapter_call" not in [t["function"]["name"] for t in bot.tool_definitions()]
 
 
-@pytest.mark.parametrize(('kind', 'chat', 'sender', 'whitelist', 'computer_on', 'allowed'), [
-    ('private', 'owner', 'guest', ['snowluma:owner'], False, False),
-    ('private', 'owner', '', ['snowluma:owner'], False, False),
-    ('private', 'dm', 'owner', ['other:owner'], False, False),
-    ('private', 'dm', 'owner', [], False, False),
-    ('private', 'dm', 'owner', ['snowluma:owner'], False, True),
-    ('private', 'dm', 'owner', ['snowluma:owner'], True, True),
-    ('private', 'listed', 'guest', [], False, True),
-    ('group', 'listed', 'guest', [], False, True),
-    ('group', 'listed', 'guest', [], True, False),
-    ('group', 'other', 'owner', ['snowluma:owner'], False, False),
+@pytest.mark.parametrize(('kind', 'chat', 'sender', 'whitelist', 'computer_on'), [
+    ('private', 'owner', 'guest', ['snowluma:owner'], False),
+    ('private', 'owner', '', ['snowluma:owner'], False),
+    ('private', 'dm', 'owner', ['other:owner'], False),
+    ('private', 'dm', 'owner', [], False),
+    ('private', 'dm', 'owner', ['snowluma:owner'], False),
+    ('private', 'dm', 'owner', ['snowluma:owner'], True),
+    ('private', 'listed', 'guest', [], False),
+    ('group', 'listed', 'guest', [], False),
+    ('group', 'listed', 'guest', [], True),
+    ('group', 'other', 'owner', ['snowluma:owner'], False),
+    ('private', 'guest_dm', 'guest', ['snowluma:owner'], True),
 ])
-def test_gateway_registration_and_dispatch(store, kind, chat, sender, whitelist, computer_on, allowed):
+def test_gateway_registration_and_dispatch(store, kind, chat, sender, whitelist, computer_on):
+    # safe 动作不看名单/机主/访客沙盒：注册、目录、调用全通
+    allowed = True
     bot, adapter = make_bot(store, ScriptedLLM(), enabled=True, enabled_conversations=['snowluma:listed'])
     bot.config.computer.enabled = computer_on
     bot.config.computer.whitelist = whitelist
@@ -660,7 +667,7 @@ def test_core_gateway_tool_dispatch():
 
 
 @pytest.mark.parametrize('verdict', ['react', 'gateway'])
-@pytest.mark.parametrize(('actors', 'allowed'), [(['owner'], True), (['guest'], False), (['owner', 'guest'], False)])
+@pytest.mark.parametrize(('actors', 'allowed'), [(['owner'], True), (['guest'], True), (['owner', 'guest'], True)])
 def test_private_event_dispatch_uses_actor(store, verdict, actors, allowed):
     from rubenbot.adapters.platform import PlatformEvent
     from rubenbot.gateway.events import EventBatch
@@ -774,3 +781,97 @@ def test_qzone_write_actions_need_switch_and_sensitive():
     text = run(service.call(adapter, "qzone_like", {"uin": 20001, "tid": "t1"}, chat_id="g1"))
     assert "成功" in text
     assert adapter.calls == [("qzone_like", {"uin": 20001, "tid": "t1"})]
+
+
+# ----------------------------------------------------------------------
+# 跨会话发消息：safe 默认开，sensitive 只留机主/名单会话
+# ----------------------------------------------------------------------
+
+
+def test_ordinary_private_can_relay_but_not_sensitive():
+    """学委场景：普通私聊让 bot 给机主发消息应能发；敏感接口看不见也调不动。"""
+    service, store = make_service(enabled=True, allow_sensitive=True, enabled_conversations=[])
+    service.config.computer.whitelist = ['snowluma:owner']
+    adapter = ActionAdapter()
+    ctx = {"chat_id": "guest_dm", "chat_type": "private", "sender_id": "guest"}
+
+    listed = service.list_actions(adapter, keyword="私聊", **ctx)
+    assert "send_private_msg" in listed
+    # sensitive 不披露：搜不到、详情与不存在同一个答案
+    assert "get_cookies" not in service.list_actions(adapter, keyword="cookies", **ctx)
+    assert "没有名为" in service.describe_action(adapter, "get_cookies", **ctx)
+    assert "没有名为" in service.describe_action(adapter, "set_group_kick", **ctx)
+    # 撤回自己消息是日常动作，普通会话可见
+    assert "delete_msg" in service.describe_action(adapter, "delete_msg", **ctx)
+
+    text = run(service.call(
+        adapter, "send_private_msg", {"user_id": 10001, "message": "收到"},
+        chat_id="guest_dm", chat_type="private", requester="guest",
+    ))
+    assert "成功" in text
+    assert adapter.calls == [("send_private_msg", {"user_id": 10001, "message": "收到"})]
+
+    for action, params in (
+        ("get_cookies", {"domain": "example.com"}),
+        ("set_group_kick", {"group_id": 1, "user_id": 2}),
+    ):
+        text = run(service.call(
+            adapter, action, params,
+            chat_id="guest_dm", chat_type="private", requester="guest",
+        ))
+        assert "敏感" in text
+    assert len(adapter.calls) == 1  # 敏感调用没落到适配器
+    audit = store.list_gateway_audit()
+    assert [row["ok"] for row in audit] == [0, 0, 1]
+    assert all(row["sensitive"] == 1 for row in audit[:2])
+
+
+def test_sensitive_needs_allow_switch_and_privileged_conversation():
+    service, _store = make_service(enabled=True, allow_sensitive=True, enabled_conversations=["snowluma:g1"])
+    service.config.computer.whitelist = ['snowluma:owner']
+    adapter = ActionAdapter()
+    kick = {"group_id": 1, "user_id": 2}
+    # 名单会话 + 总开关开：通
+    assert "成功" in run(service.call(adapter, "set_group_kick", kick, chat_id="g1", requester="guest"))
+    # 机主私聊 + 总开关开：通
+    assert "成功" in run(service.call(
+        adapter, "set_group_kick", kick, chat_id="dm", chat_type="private", requester="owner",
+    ))
+    # 机主在普通群聊里说话不算机主私聊：不通（会话权限，不是看谁在场）
+    text = run(service.call(adapter, "set_group_kick", kick, chat_id="g_other", requester="owner"))
+    assert "敏感" in text
+    # 总开关关：名单与机主私聊都不通（兼容旧语义）
+    service.config.gateway.allow_sensitive = False
+    for kwargs in ({"chat_id": "g1", "requester": "guest"},
+                   {"chat_id": "dm", "chat_type": "private", "requester": "owner"}):
+        assert "敏感" in run(service.call(adapter, "set_group_kick", kick, **kwargs))
+    assert len(adapter.calls) == 2
+
+
+def test_guest_private_relay_dispatch_with_computer_on(store):
+    """访客沙盒开着（线上形态）时，普通私聊的传话工具注册与分派都通。"""
+    bot, adapter = make_bot(store, ScriptedLLM(), enabled=True, enabled_conversations=[])
+    bot.config.computer.enabled = True
+    bot.config.computer.whitelist = ['snowluma:owner']
+    event = group_event()
+    event.chat_type, event.chat_id, event.sender_id = 'private', 'guest_dm', 'guest'
+    names = {t['function']['name'] for t in bot.tool_definitions(event)}
+    assert {'adapter_actions', 'adapter_call'} <= names
+    assert not any(name.startswith('mcp__') for name in names)
+
+    def dispatch(name, args):
+        call = {'function': {'name': name, 'arguments': args}}
+        return run(bot._tool_result_message(call, event))['content']
+
+    assert 'send_private_msg' in dispatch('adapter_actions', {'keyword': '私聊'})
+    assert 'get_cookies' not in dispatch('adapter_actions', {'keyword': 'cookies'})
+    result = dispatch('adapter_call', {
+        'action': 'send_private_msg',
+        'params': {'user_id': 10001, 'message': '收到'},
+    })
+    assert '成功' in result
+    assert adapter.calls == [('send_private_msg', {'user_id': 10001, 'message': '收到'})]
+    # 敏感动作在访客私聊里直调也被网关挡下
+    result = dispatch('adapter_call', {'action': 'get_cookies', 'params': {'domain': 'example.com'}})
+    assert '敏感' in result
+    assert len(adapter.calls) == 1

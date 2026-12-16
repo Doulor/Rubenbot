@@ -112,16 +112,17 @@ class GenerationMixin:
 
     def tool_definitions(self, event: MessageEvent | None = None) -> list[dict[str, Any]]:
         """当前开放的 LLM 工具：recall / set_reminder 看配置（见 chat_tools），
-        搜索配了 key 才给；电脑工具按发送者划分真机或访客沙盒，
-        访客不展示可绕过沙盒的外部工具。无入站事件时不授予电脑能力。
+        搜索配了 key 才给；电脑工具按发送者划分真机或访客沙盒，访客不展示
+        MCP 这类可绕过沙盒的外部工具。网关工具各会话都给，safe/sensitive
+        由网关自己按风险分级判定，不借访客沙盒一刀切。无入站事件时不授
+        予电脑能力。
         """
         tools = chat_tools(self.config)
         if self.searcher is not None:
             tools.append(WEB_SEARCH_TOOL)
         tools.extend(computer.definitions(self.config.computer, event))
-        if computer.guest_session(self.config.computer, event):
-            return tools
-        tools.extend(self.mcp.tools())
+        if not computer.guest_session(self.config.computer, event):
+            tools.extend(self.mcp.tools())
         if event is not None:
             tools.extend(
                 self.gateway.tools(
@@ -459,7 +460,8 @@ class GenerationMixin:
             if flight and not success:
                 flight.computer_failed = True
             return {"role": "tool", "tool_call_id": call_id, "content": content, "computer_success": success}
-        if (name.startswith("mcp__") or name in ("adapter_call", "adapter_actions")) and computer.guest_session(cfg, event):
+        # MCP 是访客沙盒的旁路，继续挡；adapter_* 走网关自己的风险分级。
+        if name.startswith("mcp__") and computer.guest_session(cfg, event):
             computer.audit_denial(cfg, self.store, event, name, _parse_tool_arguments(function.get('arguments')))
             if flight:
                 flight.computer_failed = True
@@ -509,9 +511,15 @@ class GenerationMixin:
                 return "当前会话不可查询网关目录。"
             action = str(args.get("action") or "").strip()
             if action:
-                return self.gateway.describe_action(adapter, action)
+                return self.gateway.describe_action(
+                    adapter, action,
+                    chat_id=event.chat_id, chat_type=event.chat_type, sender_id=event.sender_id,
+                )
             keyword = str(args.get("keyword") or "").strip()
-            return self.gateway.list_actions(adapter, keyword=keyword)
+            return self.gateway.list_actions(
+                adapter, keyword=keyword,
+                chat_id=event.chat_id, chat_type=event.chat_type, sender_id=event.sender_id,
+            )
         action = str(args.get("action") or "").strip()
         params = args.get("params")
         if not isinstance(params, dict):

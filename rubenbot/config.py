@@ -1121,11 +1121,13 @@ class GatewayConfig:
 
     # 总开关：关时网关工具不注册、目录不可见
     enabled: bool = False
-    # 允许使用网关的会话（platform:chat_id 或裸 chat_id）；私聊主人会话恒可
+    # sensitive 动作额外开放的会话（platform:chat_id 或裸 chat_id）；
+    # safe 动作各会话默认可用，机主私聊 sensitive 恒可（仍受 allow_sensitive）
     enabled_conversations: list[str] = field(default_factory=list)
     # 事件判断总开关（快判）；关时事件只落库
     judge_events: bool = False
-    # sensitive 动作默认禁调；显式打开才允许，且审计标红
+    # sensitive 动作总开关：关时一律禁调（撤回特例除外）；打开也只在机主
+    # 私聊与 enabled_conversations 名单会话可用，且审计标红
     allow_sensitive: bool = False
     # 安静时段：非必判事件只挂起记录，必判事件也只记录 + 挂待办
     quiet_hours: str = "23:00-08:00"
