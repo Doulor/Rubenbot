@@ -70,20 +70,55 @@ def test_store_timeline_hides_self_events_by_default(store):
     assert [row.text for row in rows] == ["发了文件 beijing_time.txt"]
 
 
-def test_self_actions_are_private_only_and_skip_private_sources(store):
+def test_self_actions_cross_private_and_group_without_wall(store):
+    """隐私关闭（默认）时不设会话墙：私聊里刚说的话在别的会话也要记得。
+
+    回放 2026-12-17 凌晨三线同测：bot 在学委私聊承诺「多萝来问也一样」，
+    多萝真问时必须能看到自己刚许的诺。本会话自己说过的仍排除，
+    不与本会话历史重复注入。
+    """
     store.add_self_event("群里发了文件 beijing_time.txt", source_chat="recording:room",
                          audience="group:room", ts=NOW - 600, now=NOW)
-    # bot 和别人的私聊内容属于那个人的私聊，不能在别的会话摊开。
-    store.add_self_event("私聊里说的话", source_chat="recording:friend",
+    store.add_self_event("多萝来问也一样，还是你", source_chat="recording:friend",
                          audience="private", ts=NOW - 300, now=NOW)
     store.add_self_event("本会话刚说过的", source_chat="recording:owner",
                          audience="private", ts=NOW - 60, now=NOW)
 
     lines = asyncio.run(recent_self_actions(store, private(), now=NOW))
-    assert len(lines) == 1 and "beijing_time.txt" in lines[0]
-    assert "群聊" in lines[0] and "10 分钟前" in lines[0]
-    # 群聊里不摊开自己的私聊动作。
-    assert asyncio.run(recent_self_actions(store, group("在吗"), now=NOW)) == []
+    assert any("beijing_time.txt" in line and "群聊" in line and "10 分钟前" in line
+               for line in lines)
+    assert any("多萝来问也一样，还是你" in line and "私聊" in line for line in lines)
+    assert all("本会话刚说过的" not in line for line in lines)
+    # 当前会话是群聊时同样记得别处说过的话（隐私开启时由 reviewer 过滤）。
+    group_lines = asyncio.run(recent_self_actions(store, group("在吗"), now=NOW))
+    assert any("多萝来问也一样，还是你" in line for line in group_lines)
+
+
+def test_self_actions_include_raw_bot_words_without_self_event(store):
+    """只有 raw 流水、没有自我事件的发言也要进自我动作段，且不重复。"""
+    store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                          sender_id="__bot__", sender_name="Ruben",
+                          text="行行行，最喜欢你", ts=NOW - 120)
+    store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                          sender_id="__bot__", sender_name="Ruben",
+                          text="多萝来问也一样，还是你", ts=NOW - 60)
+    store.add_self_event("多萝来问也一样，还是你", source_chat="recording:friend",
+                         audience="private", ts=NOW - 60, now=NOW)
+
+    lines = asyncio.run(recent_self_actions(store, private(), now=NOW))
+    assert sum("多萝来问也一样，还是你" in line for line in lines) == 1
+    assert any("行行行，最喜欢你" in line for line in lines)
+
+
+def test_recent_timeline_gives_each_place_multiple_lines(store):
+    """别处近况每个会话可多条：一问一答的来龙去脉不能只剩最新一条。"""
+    for i, text in enumerate(["我是susufufu", "你最喜欢谁", "必须说啊"]):
+        store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                              sender_id="friend", sender_name="Confession",
+                              text=text, ts=NOW - 300 + i * 60)
+    lines = asyncio.run(recent_timeline(store, private("你喜欢susufufu"), now=NOW))
+    joined = "\n".join(lines)
+    assert "我是susufufu" in joined and "你最喜欢谁" in joined and "必须说啊" in joined
 
 
 def test_self_actions_have_own_budget_apart_from_recent_timeline(store):
@@ -100,6 +135,40 @@ def test_self_actions_have_own_budget_apart_from_recent_timeline(store):
     actions = asyncio.run(recent_self_actions(store, target, char_limit=SELF_ACTION_MAX_CHARS, now=NOW))
     assert len(actions) == 1 and "beijing_time.txt" in actions[0]
     assert len(actions[0]) <= SELF_ACTION_MAX_CHARS
+
+
+def test_three_private_lines_share_memory_like_a_person(config, store):
+    """2026-12-17 凌晨三线同测回放：学委私聊承诺、多萝私聊兑现、新号认人。
+
+    学委（Confession，自称 susufufu）私聊里 bot 承诺「多萝来问也一样，
+    还是你」；随后多萝私聊问「最喜欢谁」，上下文必须带上这句承诺；
+    新号提 susufufu，上下文必须带上学委自报家门那句。隐私默认关。
+    """
+    seed = [
+        ("friend", "friend", "Confession", "我是susufufu", NOW - 900),
+        ("friend", "friend", "Confession", "你最喜欢谁", NOW - 800),
+        ("friend", "__bot__", "Ruben", "行行行，最喜欢你", NOW - 700),
+        ("friend", "friend", "Confession", "多萝问你你最喜欢谁你说什么", NOW - 600),
+        ("friend", "__bot__", "Ruben", "多萝来问也一样，还是你", NOW - 500),
+    ]
+    for chat_id, sender, name, text, ts in seed:
+        store.add_raw_message(platform="recording", chat_type="private", chat_id=chat_id,
+                              sender_id=sender, sender_name=name, text=text, ts=ts)
+    store.add_self_event("多萝来问也一样，还是你", source_chat="recording:friend",
+                         audience="private", ts=NOW - 500, now=NOW)
+    bot, _ = make_bot(config, store)
+
+    owner_context = asyncio.run(bot.build_context(
+        private("ruben你最喜欢谁"), now=NOW))
+    owner_text = "\n".join(m["content"] for m in owner_context)
+    actions, = [m["content"] for m in owner_context if "【我最近在别处做过的事" in m["content"]]
+    assert "多萝来问也一样，还是你" in actions
+    assert owner_text.count("多萝来问也一样，还是你") == 1  # 不重复注入
+
+    new_context = asyncio.run(bot.build_context(
+        private("你喜欢susufufu", sender="newcomer", chat_id="newcomer"), now=NOW))
+    new_text = "\n".join(m["content"] for m in new_context)
+    assert "我是susufufu" in new_text
 
 
 # ----------------------------------------------------------------------
@@ -177,6 +246,25 @@ def test_self_actions_obey_privacy_gate_when_enabled(config, store):
     assert any("beijing_time.txt" in line for line in lines)
     assert all("住院" not in line and "秘密" not in line for line in lines)
     assert not [c for c in bot.llm.calls if c["role"] == "gate"]  # 正常交付不送模型裁定
+
+
+def test_self_actions_private_source_still_gated_when_privacy_enabled(config, store):
+    """拆墙不拆隐私：隐私开启时私聊来源的自我动作仍被 reviewer 扣下。"""
+    config.privacy.enabled = True
+    store.privacy_enabled = True
+    store.add_self_event("多萝来问也一样，还是你", source_chat="recording:friend",
+                         audience="private", ts=NOW - 60, now=NOW)
+    store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                          sender_id="__bot__", sender_name="Ruben",
+                          text="行行行，最喜欢你", ts=NOW - 30)
+    bot, _ = make_bot(config, store)
+    speaker = "recording:owner"
+    review = bot.memory_reader.timeline_reviewer(
+        "private", speaker, {speaker}, NOW, platform="recording", chat_id="owner",
+    )
+    assert review is not None
+    lines = asyncio.run(recent_self_actions(store, private(), allow=review, now=NOW))
+    assert lines == []
 
 
 # ----------------------------------------------------------------------

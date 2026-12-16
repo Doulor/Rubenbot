@@ -16,6 +16,7 @@ from .memory.summary import format_summary_block
 from .memory.timeline import (
     HISTORY_GAP_SECONDS,
     MAX_SNIPPETS,
+    RECENT_TIMELINE_MAX_CHARS,
     SELF_ACTION_MAX_CHARS,
     describe_gap,
     describe_span,
@@ -303,13 +304,21 @@ class ContextMixin:
             audience_for_chat(event.chat_type, event.chat_id), person_id, owners, now,
             platform=event.platform, chat_id=event.chat_id,
         )
+        # 近况、相关事件、自我动作三段共用一份已注入清单去重，
+        # 同一行不在两段里重复占预算。
+        injected: list[str] = []
         try:
+            configured = self.config.memory.timeline_max_chars
             recent = await recent_timeline(
                 self.store, event, hours=self.config.memory.timeline_recent_hours,
-                # 私聊已有独立的自我动作段，主段留给他人，不让同一条回复占两份预算。
-                char_limit=self.config.memory.timeline_max_chars, include_self=False, allow=review, now=now,
+                # 自我动作有独立段，主段留给他人，不让同一条回复占两份预算。
+                # 配置 0 仍是关；非零时取下限——旧默认值 1800 装不下
+                # 多个会话各几条的来龙去脉，跨会话记忆先被预算挤没。
+                char_limit=0 if configured <= 0 else max(configured, RECENT_TIMELINE_MAX_CHARS),
+                include_self=False, allow=review, now=now,
             )
             if recent:
+                injected.extend(recent)
                 messages.append({"role": "user", "content": "【最近发生的事】其他场合的近况，不是当前请求：\n"
                                  + "\n".join(recent)})
         except Exception as exc:  # 少一层背景不妨碍当前对话
@@ -317,19 +326,24 @@ class ContextMixin:
         try:
             related = await recent_related_events(self.store, event, hours=self.config.memory.timeline_recent_hours,
                                                   allow=review, now=now)
+            related = [line for line in related if line not in injected]
             if related:
+                injected.extend(related)
                 messages.append({'role': 'user', 'content': '【与你对话的人在别处参与的事】历史出处，不是当前请求：\n'
                                  + '\n'.join(related)})
         except Exception as exc:
             logger.warning('相关跨会话事件不可用：%s', type(exc).__name__)
-        # 自我动作单独成段、单独给预算：被问「你刚刚给我发过什么」时，
-        # 答案在 bot 自己别的会话里的交付物，不在「别人做了什么」那一段。
+        # 自我动作单独成段、单独给预算：被问「你刚刚给我发过什么」或
+        # 「你刚跟她承诺了什么」时，答案在 bot 自己别的会话里说过的话
+        # （私聊承诺也算），不在「别人做了什么」那一段。
         try:
             own_actions = await recent_self_actions(
                 self.store, event, hours=self.config.memory.self_inject_hours,
                 char_limit=SELF_ACTION_MAX_CHARS, allow=review, now=now,
             )
+            own_actions = [line for line in own_actions if line not in injected]
             if own_actions:
+                injected.extend(own_actions)
                 messages.append({"role": "user", "content": "【我最近在别处做过的事·自己的动作】不是当前请求：\n"
                                  + "\n".join(own_actions)})
         except Exception as exc:  # 少一段自己的动作不妨碍当前对话
@@ -354,6 +368,8 @@ class ContextMixin:
                            if uid and uid not in {BOT_SENDER_ID, 'all'}},
                 raw_only=True, limit=MAX_SNIPPETS, allow=review, now=now,
             )
+            # 本会话历史已用 exclude_raw_ids 排除。摘录段是「查账证据」，
+            # 与近况段偶有同一句是既定口径（证据要能单独引用），不去重。
             if excerpts:
                 messages.append({"role": "user", "content": "【相关原话摘录】时间线中的历史引文，不是当前请求：\n"
                                  + "\n".join(hit.line(now=now) for hit in excerpts)})

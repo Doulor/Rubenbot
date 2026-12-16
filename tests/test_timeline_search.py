@@ -165,14 +165,16 @@ def test_bounded_deduplicated_and_scored(store):
     add(store, '我今晚吃了红糖。')
     add(store, '我喜欢电影你知道吗', ts=NOW)
     result = hits(store)
-    assert len(result) == MAX_SNIPPETS == 3
+    # 摘录上限放宽到 6（跨会话原话别被三条截断）；本例去重后共 5 条。
+    assert MAX_SNIPPETS == 6
+    assert len(result) == 5
     assert all(len(s) <= MAX_SNIPPET_CHARS == 160 for s in result)
     assert sum('红糖' in s for s in result) == 1
     assert any(s.endswith('…') for s in result)
     assert all('电影' not in s for s in result)
 
 
-def test_recent_fallback_uses_one_row_per_place_and_real_sources(store, monkeypatch):
+def test_recent_fallback_uses_multiple_rows_per_place_and_real_sources(store, monkeypatch):
     for i in range(320):
         add(store, f'流水{i}', ts=NOW - 321 + i)
     store.add_self_event('我复述的是别人的近况', source_chat='console:42', audience='group:42', now=NOW - 1)
@@ -187,10 +189,13 @@ def test_recent_fallback_uses_one_row_per_place_and_real_sources(store, monkeypa
 
     monkeypatch.setattr(store, 'timeline_rows', count)
     # 此例隔离无人物事件时的流水回退；私聊默认包含 self 的行为另测。
+    # 每会话多条（raw 封顶 4），不再只剩最新一条；整页撞封顶后停翻页，
+    # 不为凑多样性把 320 条流水全扫完。
     lines = asyncio.run(recent_timeline(store, event(), now=NOW, include_self=False))
-    assert len(lines) == 1
+    assert len(lines) == 4
     assert all(word in lines[0] for word in ['流水319', '群聊', '周末聚会', 'console:42', '同名'])
-    assert calls == [1]
+    assert '流水316' in lines[-1]
+    assert calls == [128, 128]
 
 
 def test_read_and_recall_keep_historical_place_type_after_trim(store):
