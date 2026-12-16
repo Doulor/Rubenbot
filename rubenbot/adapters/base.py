@@ -111,7 +111,14 @@ class Segment(dict):
         return cls(type="reply", data={"id": str(message_id)})
 
     def render(self) -> str:
-        """纯文本渲染，供 Console、日志和 ``MessageEvent.text`` 投影使用。"""
+        """纯文本渲染，供 Console、日志和 ``MessageEvent.text`` 投影使用。
+
+        适配器展开过的段（合并转发、名片卡等）把可读正文放在
+        ``data["render_text"]``，投影直接用它，段类型本身保留。
+        """
+        rendered = self.data.get("render_text")
+        if isinstance(rendered, str) and rendered:
+            return rendered
         if self.type == "text":
             return str(self.data.get("text", ""))
         if self.type == "at":

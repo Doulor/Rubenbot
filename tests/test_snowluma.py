@@ -555,3 +555,172 @@ def test_unsupported_capability_raises():
         await adapter._client.aclose()
 
     asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------------
+# 入站展开：合并转发与名片卡
+# ----------------------------------------------------------------------
+
+
+def _contact_card_message():
+    card = {
+        "app": "com.tencent.contact.lua",
+        "prompt": "推荐联系人：喜忧半半开",
+        "meta": {"contact": {"nickname": "喜忧半半开", "contact": "2737855297"}},
+    }
+    return [{"type": "json", "data": {"data": json.dumps(card, ensure_ascii=False)}}]
+
+
+def test_parse_contact_card_shows_nickname_and_qq():
+    event = parse_onebot_event(group_payload(message=_contact_card_message()))
+    assert event.text == "[名片卡] 推荐联系人：喜忧半半开（QQ 2737855297）"
+    assert event.segments[0].type == "json"
+
+
+def test_parse_generic_json_card_and_broken_json():
+    card = {
+        "prompt": "[分享] 一篇文章",
+        "meta": {"news": {"title": "标题", "desc": "摘要", "jumpUrl": "https://example.com/a"}},
+    }
+    event = parse_onebot_event(
+        group_payload(message=[{"type": "json", "data": {"data": json.dumps(card, ensure_ascii=False)}}])
+    )
+    assert event.text == "[卡片] [分享] 一篇文章；标题；摘要；https://example.com/a"
+
+    broken = parse_onebot_event(
+        group_payload(message=[{"type": "json", "data": {"data": "{不是json"}}])
+    )
+    assert broken.text == "[json卡片：内容未能解析]"
+
+
+def test_parse_forward_placeholder_carries_id():
+    event = parse_onebot_event(
+        group_payload(message=[{"type": "forward", "data": {"id": "fwd-1"}}])
+    )
+    assert event.text == "[合并转发 id=fwd-1]"
+
+
+def _forward_adapter(nodes_by_id, calls):
+    def handler(request):
+        calls.append((request.url.path, json.loads(request.content)))
+        forward_id = json.loads(request.content).get("id")
+        nodes = nodes_by_id.get(forward_id)
+        if nodes is None:
+            return httpx.Response(200, json={"status": "failed", "retcode": 100})
+        return httpx.Response(200, json={"status": "ok", "data": {"messages": nodes}})
+
+    return make_adapter(handler)
+
+
+def _handle(adapter, payload):
+    received = []
+
+    async def on_event(event):
+        received.append(event)
+
+    async def scenario():
+        adapter._on_event = on_event
+        await adapter._handle_raw(json.dumps(payload))
+        await adapter._client.aclose()
+
+    asyncio.run(scenario())
+    assert received
+    return received[0]
+
+
+def test_handle_raw_expands_forward_into_text():
+    calls = []
+    adapter = _forward_adapter(
+        {
+            "fwd-1": [
+                {"type": "node", "data": {"name": "阿花", "uin": "12345", "content": [
+                    {"type": "text", "data": {"text": "你最喜欢谁"}},
+                ]}},
+                {"sender": {"nickname": "多萝", "user_id": 2737855297}, "content": [
+                    {"type": "text", "data": {"text": "看图"}},
+                    {"type": "image", "data": {"file": "a.jpg"}},
+                ]},
+            ]
+        },
+        calls,
+    )
+    event = _handle(
+        adapter,
+        group_payload(message=[{"type": "forward", "data": {"id": "fwd-1"}}]),
+    )
+    assert calls == [("/get_forward_msg", {"id": "fwd-1"})]
+    assert "[合并转发，共 2 条]" in event.text
+    assert "阿花（12345）：你最喜欢谁" in event.text
+    assert "多萝（2737855297）：看图[图片]" in event.text
+    assert "[forward]" not in event.text
+
+
+def test_handle_raw_expands_nested_forward_and_contact_card_node():
+    calls = []
+    adapter = _forward_adapter(
+        {
+            "outer": [
+                {"type": "node", "data": {"name": "阿花", "uin": "1", "content": [
+                    {"type": "forward", "data": {"id": "inner"}},
+                ]}},
+            ],
+            "inner": [
+                {"type": "node", "data": {"name": "阿强", "uin": "2", "content": _contact_card_message()}},
+            ],
+        },
+        calls,
+    )
+    event = _handle(
+        adapter,
+        group_payload(message=[{"type": "forward", "data": {"id": "outer"}}]),
+    )
+    assert "阿强（2）：[名片卡] 推荐联系人：喜忧半半开（QQ 2737855297）" in event.text
+
+
+def test_handle_raw_forward_failure_and_cycle_degrade_with_id():
+    calls = []
+    adapter = _forward_adapter(
+        {
+            "loop": [
+                {"type": "node", "data": {"name": "阿花", "uin": "1", "content": [
+                    {"type": "forward", "data": {"id": "loop"}},
+                ]}},
+            ]
+        },
+        calls,
+    )
+    event = _handle(
+        adapter,
+        group_payload(message=[
+            {"type": "forward", "data": {"id": "missing"}},
+            {"type": "forward", "data": {"id": "loop"}},
+        ]),
+    )
+    assert "[合并转发 id=missing：内容获取失败，未能展开]" in event.text
+    assert "[合并转发 id=loop：与上层重复，未再展开]" in event.text
+
+
+def test_handle_raw_forward_truncates_long_content():
+    calls = []
+    adapter = _forward_adapter(
+        {
+            "big": [
+                {"type": "node", "data": {"name": "阿花", "uin": "1", "content": "长" * 9000}},
+            ]
+        },
+        calls,
+    )
+    event = _handle(
+        adapter,
+        group_payload(message=[{"type": "forward", "data": {"id": "big"}}]),
+    )
+    assert "合并转发过长，后续内容已截断" in event.text
+    assert len(event.text) < 4500
+
+
+def test_parse_cq_forward_and_contact():
+    event = parse_onebot_event(
+        group_payload(message="[CQ:forward,id=fwd-9][CQ:contact,type=qq,id=2737855297]")
+    )
+    assert "[合并转发 id=fwd-9]" in event.text
+    assert "[名片卡] QQ 2737855297" in event.text
