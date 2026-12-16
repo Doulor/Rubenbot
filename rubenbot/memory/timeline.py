@@ -26,15 +26,23 @@ from ..adapters.base import MessageEvent
 from ..privacy.gate import OWNER_AUDIENCE, has_high_sensitivity_hint
 from ..privacy.sealing import requests_secrecy
 from .owner_statement import is_owner_self_statement
-from .store import SELF_PERSON_ID, Event, MemoryStore, make_person_id
+from .store import BOT_SENDER_ID, SELF_PERSON_ID, Event, MemoryStore, make_person_id
 
 logger = logging.getLogger(__name__)
 
-MAX_SNIPPETS = 3
+MAX_SNIPPETS = 6
 MAX_SNIPPET_CHARS = 160
 # 自我动作段单独成块、单独给预算：交付物（发文件）不能被「别处近况」挤掉。
-SELF_ACTION_MAX_CHARS = 600
-SELF_ACTION_MAX_LINES = 6
+# 预算按「真人跨会话记性」给：刚在别处说过的话（私聊承诺也算）要进得来，
+# 不能只剩一两条蒸馏事件。隐私开启时仍由 reviewer(allow) 过滤，见各函数。
+SELF_ACTION_MAX_CHARS = 1000
+SELF_ACTION_MAX_LINES = 10
+# 别处近况的默认预算（core_context 对配置值取下限，0 仍表示关）。
+RECENT_TIMELINE_MAX_CHARS = 2600
+# 别处近况每个会话可占的行数：多条才看得出一段对话的来龙去脉，
+# 但一个热闹群不能把预算吃光、把其他会话挤没。
+RECENT_RAW_PER_PLACE = 4
+RECENT_LINES_PER_PLACE = 6
 # 历史渲染的时间断层门槛：短于这个间隔的连续对话不打断。
 HISTORY_GAP_SECONDS = 30 * 60
 _PAGE = 128
@@ -206,28 +214,48 @@ def read_timeline(store: MemoryStore, *, since: float | None = None, now: float 
 
 
 async def recent_timeline(store: MemoryStore, event: MessageEvent, *, hours: float = 24,
-                          char_limit: int = 1800, allow: AllowBatch | None = None,
+                          char_limit: int = RECENT_TIMELINE_MAX_CHARS, allow: AllowBatch | None = None,
                           now: float | None = None, include_self: bool | None = None) -> list[str]:
-    """别处近况；私聊默认也可看到群里的自我动作，不把别人的私聊交付摊开。"""
+    """别处近况：记忆按时间不按会话，别处（私聊+群聊）刚发生的事都可达。
+
+    每个会话可占多条（raw 与事件分别封顶），预算内按新到旧取。
+    这里不设会话墙：隐私开启时由 ``allow``（reviewer）按受众过滤，
+    隐私关闭时不该再有写死的私聊/群聊之分。当前会话本身由
+    ``exclude_chat`` 排除，不与本会话历史重复注入。
+    """
     if hours <= 0 or char_limit <= 0:
         return []
     now = time.time() if now is None else now
     lines: list[str] = []
-    raw_places: set[tuple[str, str, str]] = set()
+    place_lines: dict[tuple[str, str, str], int] = {}
+    place_raw: dict[tuple[str, str, str], int] = {}
+    seen_texts: set[tuple[str, str, str, str]] = set()
     offset = 0
     while True:
+        # latest_raw 不再开启：它在 SQL 层就把每个会话压成一条 raw，
+        # 一段对话的来龙去脉（谁先问、bot 怎么答）全丢了。
         page = read_timeline(store, since=now - hours * 3600, now=now, exclude_chat=event,
                              include_self=event.is_private if include_self is None else include_self,
-                             prefer_events=True, latest_raw=allow is None, limit=_PAGE, offset=offset)
+                             prefer_events=True, latest_raw=False, limit=_PAGE, offset=offset)
         if not page:
             return lines
-        candidates = [r for r in page if (r.person_id != SELF_PERSON_ID or r.chat_type == 'group')
-                      and (r.kind != 'raw' or (r.platform, r.chat_type, r.chat_id) not in raw_places)]
+
+        def capped(row: TimelineEntry) -> bool:
+            place = row.platform, row.chat_type, row.chat_id
+            if place_lines.get(place, 0) >= RECENT_LINES_PER_PLACE:
+                return True
+            return row.kind == 'raw' and place_raw.get(place, 0) >= RECENT_RAW_PER_PLACE
+
+        candidates = [r for r in page if not capped(r)]
         for row in (await allow(candidates) if allow and candidates else candidates):
             place = row.platform, row.chat_type, row.chat_id
-            if row.kind == 'raw' and place in raw_places:
+            if capped(row):
                 continue
-            raw_places.add(place)
+            # 同一句话的 raw 与蒸馏事件、或重复投递，只留一条。
+            key = (*place, _one_line(row.text))
+            if key in seen_texts:
+                continue
+            seen_texts.add(key)
             prefix = row.label(now=now) + ' '
             line = prefix + _clip(_one_line(row.text), 100 if row.kind == 'raw' else MAX_SNIPPET_CHARS)
             remaining = char_limit - bool(lines)
@@ -237,8 +265,16 @@ async def recent_timeline(store: MemoryStore, event: MessageEvent, *, hours: flo
                     lines.append(line[:remaining - 1] + '…')
                 return lines
             lines.append(line)
+            place_lines[place] = place_lines.get(place, 0) + 1
+            if row.kind == 'raw':
+                place_raw[place] = place_raw.get(place, 0) + 1
             char_limit = remaining - len(line)
         if len(page) < _PAGE or not char_limit:
+            return lines
+        # 整页都撞上单会话封顶：再往旧翻只会是同一批热闹会话的更旧消息，
+        # 不为凑多样性无界扫描。隐私裁定整页扣下时不走这条（candidates
+        # 非空只是被 allow 扣下），继续翻页找能放行的。
+        if lines and not candidates:
             return lines
         offset += len(page)
 
@@ -300,25 +336,49 @@ async def recent_self_actions(store: MemoryStore, event: MessageEvent, *, hours:
                               char_limit: int = SELF_ACTION_MAX_CHARS, allow: AllowBatch | None = None,
                               limit: int = SELF_ACTION_MAX_LINES,
                               now: float | None = None) -> list[str]:
-    """私聊里回看 bot 自己近期在其他会话的动作（说过的话、发过的文件）。
+    """回看 bot 自己近期在其他会话的动作（说过的话、发过的文件）。
 
-    「别处近况」只讲别人做了什么，回答不了「你刚刚给我发过什么」：那问的
-    是 bot 自己的动作。这里单独取自我时间线（``person_id='self'``）并单独
-    占一段预算，交付物不会被别处近况挤掉。
+    「别处近况」只讲别人做了什么，回答不了「你刚刚给我发过什么」/「你刚
+    跟她承诺了什么」：那问的是 bot 自己的动作。这里单独取自我时间线
+    （``person_id='self'``）并单独占一段预算，交付物不会被别处近况挤掉。
 
-    只在私聊里给：群里说自己的私聊交付会泄漏给其他人。只取群聊来源的
-    自我事件——bot 和别人私聊里的话属于那个人的私聊，不能换个会话就摊开；
-    群里的动作本就是公开场合发生的，私聊里回看它不越过原受众。
+    来源不设墙：私聊里说过的话和群聊里的一样，都是「我刚说过的话」，
+    真人不会换个会话就忘掉自己刚许的诺。当前会话是私聊还是群聊也不
+    设墙。隐私开启时由 ``allow``（reviewer）按受众过滤——私聊来源的
+    自我动作在那条路上会被扣下；隐私关闭时不该再有写死的会话墙。
+
+    自我事件之外再并上流水里 bot 的原话（``__bot__``）：有些发言只有
+    raw 流水、没有自我事件（或事件摘要被截断），只取事件会漏掉刚说
+    的原话。两边同处同文只留一条。
     """
-    if hours <= 0 or char_limit <= 0 or limit <= 0 or not event.is_private:
+    if hours <= 0 or char_limit <= 0 or limit <= 0:
         return []
     now = time.time() if now is None else now
-    offset = 0
+    since = now - hours * 3600
     lines: list[str] = []
+    seen: list[tuple[tuple[str, str, str], str]] = []
+    event_offset = 0
+    raw_offset = 0
     while len(lines) < limit:
-        page = read_timeline(store, since=now - hours * 3600, now=now, person_id=SELF_PERSON_ID,
-                             exclude_chat=event, include_self=True, limit=_PAGE, offset=offset)
-        rows = [row for row in page if row.kind != 'raw' and row.chat_type == 'group']
+        page = read_timeline(store, since=since, now=now, person_id=SELF_PERSON_ID,
+                             exclude_chat=event, include_self=True, limit=_PAGE, offset=event_offset)
+        raw_page = _self_raw_entries(store, event, since=since, now=now,
+                                     limit=_PAGE, offset=raw_offset)
+        if not page and not raw_page:
+            return lines
+        merged = sorted([*page, *raw_page], key=lambda r: (r.ts, r.id), reverse=True)
+        rows = []
+        for row in merged:
+            place = row.platform, row.chat_type, row.chat_id
+            text = _one_line(row.text)
+            # 同处同文（事件摘要是原话的截断也算）只留先到的那条。
+            if any(place == seen_place and (text == seen_text or (
+                    min(len(text), len(seen_text)) >= 20
+                    and (text in seen_text or seen_text in text)))
+                   for seen_place, seen_text in seen):
+                continue
+            seen.append((place, text))
+            rows.append(row)
         allowed = (await allow(rows) if allow else rows) if rows else []
         for row in allowed:
             prefix = row.label(now=now) + ' '
@@ -332,10 +392,43 @@ async def recent_self_actions(store: MemoryStore, event: MessageEvent, *, hours:
             char_limit = remaining - len(line)
             if len(lines) >= limit or not char_limit:
                 return lines
-        if len(page) < _PAGE:
+        if len(page) < _PAGE and len(raw_page) < _PAGE:
             return lines
-        offset += len(page)
+        event_offset += len(page)
+        raw_offset += len(raw_page)
     return lines
+
+
+def _self_raw_entries(store: MemoryStore, event: MessageEvent, *, since: float, now: float,
+                      limit: int, offset: int) -> list[TimelineEntry]:
+    """流水里 bot 自己在别处说过的原话。
+
+    ``timeline_rows`` 把 ``__bot__`` 流水排除在通用时间线外（防自己的话
+    被当旁证），自我动作段要原话只能在这里直查流水表，与
+    ``recent_related_events`` 直查 events 的做法一致。
+    """
+    with store._lock:
+        rows = store._conn.execute(
+            '''SELECT r.id, r.platform, r.chat_type, r.chat_id, r.text, r.ts,
+                      r.entity_blocked, COALESCE(i.name, '') chat_name
+               FROM raw_messages r
+               LEFT JOIN identity_cache i ON i.platform=r.platform AND i.object_id=r.chat_id
+                 AND i.group_id='' AND i.kind=CASE r.chat_type
+                     WHEN 'group' THEN 'group' WHEN 'private' THEN 'user' ELSE '' END
+               WHERE r.sender_id=? AND r.text<>'' AND r.chat_type IN ('private', 'group')
+                 AND r.ts BETWEEN ? AND ?
+                 AND NOT (r.platform=? AND r.chat_id=? AND r.chat_type=?)
+               ORDER BY r.ts DESC, r.id DESC LIMIT ? OFFSET ?''',
+            (BOT_SENDER_ID, since, now, event.platform, str(event.chat_id), event.chat_type,
+             limit, offset),
+        ).fetchall()
+    return [TimelineEntry(
+        kind='raw', id=r['id'], platform=r['platform'], chat_type=r['chat_type'],
+        chat_id=r['chat_id'], chat_name=r['chat_name'], person_id=SELF_PERSON_ID,
+        speaker='我', text=r['text'], ts=r['ts'],
+        audience='private' if r['chat_type'] == 'private' else f"group:{r['chat_id']}",
+        sensitivity='normal', source_raw_id=r['id'], entity_blocked=bool(r['entity_blocked']),
+    ) for r in rows]
 
 
 def _query_terms(query: str) -> tuple[tuple[str, int], ...]:
