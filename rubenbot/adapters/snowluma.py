@@ -46,6 +46,13 @@ logger = logging.getLogger(__name__)
 _RECONNECT_MIN = 1.0
 _RECONNECT_MAX = 60.0
 
+# 合并转发入站展开的护栏：嵌套限深、节点数与总长限幅，超了明说截断，
+# 不让一条转发把上下文塞爆；取不到内容时降级为带 id 的占位，不编。
+_FORWARD_MAX_DEPTH = 2
+_FORWARD_MAX_NODES = 60
+_FORWARD_MAX_CHARS = 4000
+_FORWARD_TIMEOUT_SECONDS = 10.0
+
 # 网关目录里的空间动作名 -> 适配器能力名（发说说走 OneBot 扩展 send_qzone_msg，不在此列）
 _QZONE_ACTIONS = {
     "qzone_feeds": "qzone.feeds",
@@ -224,8 +231,102 @@ class SnowLumaAdapter(BaseAdapter):
         if event.reply_to_id and event.reply_to_id in self._bot_message_ids:
             event.mentions_bot = True
             event.reply_sender_id = "__bot__"
+        await self._expand_inbound(event)
         if self._on_event is not None:
             await self._on_event(event)
+
+    async def _expand_inbound(self, event: MessageEvent) -> None:
+        """入站展开合并转发：调 get_forward_msg 把节点正文写进段投影。
+
+        展开结果进 ``event.text``，上下文、流水与记忆看到的都是正文，
+        不是 ``[forward]`` 占位符。失败只降级占位，绝不挡住消息本身。
+        """
+        forwards = [seg for seg in event.segments if seg.type == "forward"]
+        if not forwards:
+            return
+        budget = {"chars": _FORWARD_MAX_CHARS, "nodes": _FORWARD_MAX_NODES}
+        for segment in forwards:
+            forward_id = str(segment.data.get("id") or "")
+            segment["data"]["render_text"] = await self._expand_forward(
+                forward_id, depth=0, seen=set(), budget=budget
+            )
+        event.text = render_segments(event.segments).strip()
+
+    async def _expand_forward(
+        self, forward_id: str, *, depth: int, seen: set[str], budget: dict[str, int]
+    ) -> str:
+        """一条合并转发 -> 可读正文；嵌套递归、限深限长、失败降级。"""
+        if not forward_id:
+            return "[合并转发：缺少 id，内容未能展开]"
+        if forward_id in seen:
+            return f"[合并转发 id={forward_id}：与上层重复，未再展开]"
+        if depth > _FORWARD_MAX_DEPTH:
+            return f"[合并转发 id={forward_id}：嵌套过深，未展开]"
+        try:
+            payload = await asyncio.wait_for(
+                self.call_api("get_forward_msg", {"id": forward_id}),
+                timeout=_FORWARD_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 - 展开失败只降级，不挡消息
+            logger.warning("合并转发展开失败 id=%s：%s", forward_id, exc)
+            return f"[合并转发 id={forward_id}：内容获取失败，未能展开]"
+        nodes = _forward_nodes(payload)
+        if not nodes:
+            return f"[合并转发 id={forward_id}：内容为空，未能展开]"
+        seen = seen | {forward_id}
+        lines = [f"[合并转发，共 {len(nodes)} 条]"]
+        omitted = 0
+        for node in nodes:
+            if budget["nodes"] <= 0 or budget["chars"] <= 0:
+                omitted += 1
+                continue
+            budget["nodes"] -= 1
+            name, uin, content = _forward_node_parts(node)
+            body = await self._render_forward_content(
+                content, depth=depth, seen=seen, budget=budget
+            )
+            who = name or uin or "某人"
+            if name and uin and uin != name:
+                who = f"{name}（{uin}）"
+            line = f"{who}：{body or '[空消息]'}"
+            if len(line) > budget["chars"]:
+                line = line[: budget["chars"]].rstrip() + "…（合并转发过长，后续内容已截断）"
+                budget["chars"] = 0
+            else:
+                budget["chars"] -= len(line) + 1
+            lines.append(line)
+        if omitted:
+            lines.append(f"……另有 {omitted} 条未展开（超出展开上限）")
+        return "\n".join(lines)
+
+    async def _render_forward_content(
+        self, content: Any, *, depth: int, seen: set[str], budget: dict[str, int]
+    ) -> str:
+        """转发节点的内容 -> 正文；非文本段给占位，嵌套转发递归展开。"""
+        if isinstance(content, str):
+            segments = onebot_message_segments(content)
+            if not segments:
+                return content.strip()
+        elif isinstance(content, list):
+            segments = onebot_message_segments(content)
+        elif isinstance(content, dict):
+            segments = onebot_message_segments([content])
+        else:
+            return ""
+        parts: list[str] = []
+        for segment in segments:
+            if segment.type == "forward":
+                parts.append(
+                    await self._expand_forward(
+                        str(segment.data.get("id") or ""),
+                        depth=depth + 1,
+                        seen=seen,
+                        budget=budget,
+                    )
+                )
+            else:
+                parts.append(segment.render())
+        return "".join(parts).strip()
 
     async def _dispatch_platform_event(self, data: dict[str, Any]) -> None:
         """把 notice / request 交给核心入口；自身引发的事件在入口过滤。
@@ -789,6 +890,9 @@ _SEGMENT_FIELDS: dict[str, tuple[str, ...]] = {
     "record": ("file", "url"),
     "video": ("file", "url"),
     "file": ("file", "url", "name"),
+    "forward": ("id",),
+    "json": ("data",),
+    "contact": ("type", "id"),
 }
 
 # 字符串形式消息里的 CQ 码：拆出 type 与 key=value 参数
@@ -826,8 +930,19 @@ def _inbound_segment(kind: str, raw_data: dict[str, Any]) -> Segment:
     if fields is None:
         return Segment(kind, raw_data)
     data = {key: raw_data[key] for key in fields if raw_data.get(key) is not None}
-    if kind in ("at", "reply", "face"):
+    if kind in ("at", "reply", "face", "forward", "contact"):
         data = {key: str(value) for key, value in data.items()}
+    if kind == "forward":
+        # 同步解析阶段先给带 id 的占位；入站展开成功后会被正文替换。
+        forward_id = data.get("id") or ""
+        data["render_text"] = (
+            f"[合并转发 id={forward_id}]" if forward_id else "[合并转发：缺少 id，内容未能展开]"
+        )
+    elif kind == "json":
+        data["render_text"] = _json_card_text(raw_data)
+    elif kind == "contact":
+        label = "群" if data.get("type") == "group" else "QQ"
+        data["render_text"] = f"[名片卡] {label} {data.get('id') or '未知'}"
     if kind == "face":
         # 仅采用段里明示的图源；普通表情 id 不是可下载的文件 id。
         data.update(_inline_image_sources(raw_data))
@@ -845,7 +960,7 @@ def _cq_string_to_segments(message: str) -> list[Segment]:
         if match.start() > pos:
             segments.append(Segment.text(message[pos : match.start()]))
         kind = match.group("type").lower()
-        if kind in ("at", "reply", "image", "mface", "face"):
+        if kind in ("at", "reply", "image", "mface", "face", "forward", "json", "contact"):
             # 先按协议分隔，再反转义一次；URL 中编码的逗号不是参数分隔符。
             params = {
                 key: value.replace("&#44;", ",").replace("&#91;", "[").replace("&#93;", "]").replace("&amp;", "&")
@@ -869,6 +984,95 @@ def _onebot_text(segments: list[Segment], from_cq: bool) -> str:
         # 字符串形式按旧行为归一空白
         text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def _forward_nodes(payload: Any) -> list[Any]:
+    """``get_forward_msg`` 响应 -> 节点列表（各实现字段名不一，宽松取）。"""
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("messages", "message", "nodes"):
+            value = data.get(key)
+            if isinstance(value, list):
+                return value
+    return []
+
+
+def _forward_node_parts(node: Any) -> tuple[str, str, Any]:
+    """转发节点 -> （发送者名， QQ 号， 内容）。
+
+    常见形状：``{"type": "node", "data": {"name", "uin", "content"}}`` 与
+    ``{"sender": {"nickname", "user_id"}, "content"|"message": ...}``。
+    """
+    if not isinstance(node, dict):
+        return "", "", node
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    sender = node.get("sender") if isinstance(node.get("sender"), dict) else {}
+    if not sender and isinstance(data.get("sender"), dict):
+        sender = data["sender"]
+    name = (
+        data.get("name")
+        or data.get("nickname")
+        or sender.get("card")
+        or sender.get("nickname")
+        or sender.get("name")
+        or ""
+    )
+    uin = (
+        data.get("uin")
+        or data.get("user_id")
+        or sender.get("user_id")
+        or sender.get("uin")
+        or ""
+    )
+    content: Any = None
+    for source in (data, node):
+        for key in ("content", "message"):
+            if source.get(key) is not None:
+                content = source[key]
+                break
+        if content is not None:
+            break
+    return str(name), str(uin), content
+
+
+def _json_card_text(raw_data: dict[str, Any]) -> str:
+    """json 卡片段 -> 可读正文（名片卡带昵称与 QQ 号，其余卡带标题等）。
+
+    解析不出来就明说未能解析，不把整段原始 JSON 塞进上下文。
+    """
+    payload: Any = raw_data.get("data", raw_data)
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            return "[json卡片：内容未能解析]"
+    if not isinstance(payload, dict):
+        return "[json卡片：内容未能解析]"
+    prompt = str(payload.get("prompt") or "").strip()
+    meta = payload.get("meta") if isinstance(payload.get("meta"), dict) else {}
+    contact = meta.get("contact") if isinstance(meta.get("contact"), dict) else {}
+    if contact:
+        nickname = str(contact.get("nickname") or "").strip()
+        qq = str(contact.get("contact") or "").strip()
+        head = prompt or (f"推荐联系人：{nickname}" if nickname else "推荐联系人")
+        tail = f"（QQ {qq}）" if qq and qq not in head else ""
+        return f"[名片卡] {head}{tail}"[:600]
+    parts: list[str] = []
+    for value in [prompt, payload.get("title"), payload.get("desc")]:
+        if value and str(value).strip() not in parts:
+            parts.append(str(value).strip())
+    for section in meta.values():
+        if not isinstance(section, dict):
+            continue
+        for key in ("title", "desc", "tag", "url", "jumpUrl", "qqdocurl"):
+            value = section.get(key)
+            if value and str(value).strip() not in parts:
+                parts.append(str(value).strip())
+    if not parts:
+        return "[json卡片：内容未能解析]"
+    return ("[卡片] " + "；".join(part[:200] for part in parts))[:600]
 
 
 def parse_onebot_platform_event(
