@@ -4243,6 +4243,10 @@ function snowlumaManagerNode() {
       const data = await api.get("/api/adapters/snowluma/status");
       const label = !data.docker_available
         ? "宿主机没有 Docker，无法一键安装；可手动运行 SnowLuma 后填上方连接参数"
+        : data.external
+        ? data.running
+          ? `外部托管运行中（容器 ${data.container}）`
+          : `外部托管，未运行（容器 ${data.container}）`
         : data.running
         ? `本体运行中（容器 ${data.container}）`
         : data.installed
@@ -4250,8 +4254,8 @@ function snowlumaManagerNode() {
         : "本体未安装";
       statusLine.textContent = data.detail ? `${label} · ${data.detail}` : label;
       buttons.install.hidden = Boolean(data.installed) || !data.docker_available;
-      buttons.start.hidden = !data.installed || Boolean(data.running);
-      buttons.stop.hidden = !data.running;
+      buttons.start.hidden = Boolean(data.external) || !data.installed || Boolean(data.running);
+      buttons.stop.hidden = Boolean(data.external) || !data.running;
       buttons.logs.hidden = !data.installed;
       buttons.webui.hidden = !data.running;
     } catch (err) {

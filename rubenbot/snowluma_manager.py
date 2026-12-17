@@ -56,6 +56,8 @@ class SnowLumaManager:
             "docker_available": bool(self._docker()),
             "image": IMAGE,
             "container": CONTAINER,
+            "managed": False,
+            "external": False,
             "image_present": False,
             "installed": False,
             "running": False,
@@ -74,19 +76,64 @@ class SnowLumaManager:
             )
             if inspect.returncode == 0:
                 result["installed"] = True
+                result["managed"] = True
                 running, _, state = inspect.stdout.strip().partition(" ")
                 result["running"] = running == "true"
                 result["state"] = state
+            else:
+                self._detect_external(result)
         except (OSError, subprocess.TimeoutExpired) as exc:
             result["detail"] = f"Docker 查询失败：{exc}"
         return result
+
+    def _detect_external(self, result: dict[str, Any]) -> None:
+        """托管容器不存在时，认已有外部 SnowLuma 容器（同镜像/同名）。
+
+        家里云这类先手动部署的 snowluma 容器不是 RubenBot 创建的，
+        显示「外部托管」而非「未安装」；启停不归 bot 管，只看状态与日志。
+        """
+        ps = self._run(
+            ["ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}"],
+            timeout=15,
+        )
+        if ps.returncode != 0:
+            return
+        candidates = []
+        for line in ps.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) < 3:
+                continue
+            name, image, state = parts[0].strip(), parts[1].strip(), parts[2].strip()
+            if name == CONTAINER:
+                continue
+            if "snowluma" in image.lower() or "snowluma" in name.lower():
+                candidates.append((name, state))
+        if not candidates:
+            return
+        # 优先运行中的
+        candidates.sort(key=lambda item: item[1] != "running")
+        name, state = candidates[0]
+        result.update(
+            installed=True,
+            external=True,
+            container=name,
+            running=state == "running",
+            state=state,
+            detail="外部托管（非 RubenBot 创建），启停请在原部署处操作",
+        )
 
     def install(self, *, accept_eula: bool) -> dict[str, Any]:
         """拉镜像并建容器（不自动启动登录，启动后去 WebUI 扫码/登录 QQ）。"""
         if not accept_eula:
             raise ValueError("安装前需确认接受 SnowLuma 的 EULA 与非商业许可")
-        if self.status()["installed"]:
-            return {**self.status(), "message": "已安装，未重复创建"}
+        current = self.status()
+        if current["installed"]:
+            message = (
+                "已有外部托管的 SnowLuma，未重复创建"
+                if current.get("external")
+                else "已安装，未重复创建"
+            )
+            return {**current, "message": message}
         pull = self._run(["pull", IMAGE], timeout=1800)
         if pull.returncode != 0:
             raise RuntimeError(f"拉取镜像失败：{(pull.stderr or pull.stdout).strip()[-500:]}")
@@ -118,7 +165,10 @@ class SnowLumaManager:
         return {**self.status(), "message": "安装完成，点启动后打开 SnowLuma WebUI 登录 QQ"}
 
     def start(self) -> dict[str, Any]:
-        if not self.status()["installed"]:
+        current = self.status()
+        if current.get("external"):
+            raise RuntimeError("外部托管的 SnowLuma 不归 RubenBot 启停，请在原部署处操作")
+        if not current["installed"]:
             raise RuntimeError("尚未安装，先点一键安装")
         proc = self._run(["start", CONTAINER], timeout=120)
         if proc.returncode != 0:
@@ -126,7 +176,10 @@ class SnowLumaManager:
         return {**self.status(), "message": "已启动，打开 SnowLuma WebUI 登录 QQ"}
 
     def stop(self) -> dict[str, Any]:
-        if not self.status()["installed"]:
+        current = self.status()
+        if current.get("external"):
+            raise RuntimeError("外部托管的 SnowLuma 不归 RubenBot 启停，请在原部署处操作")
+        if not current["installed"]:
             raise RuntimeError("尚未安装")
         proc = self._run(["stop", CONTAINER], timeout=120)
         if proc.returncode != 0:
@@ -135,8 +188,9 @@ class SnowLumaManager:
 
     def logs(self, tail: int = 100) -> dict[str, Any]:
         tail = max(1, min(int(tail), 500))
-        if not self.status()["installed"]:
+        current = self.status()
+        if not current["installed"]:
             return {"ok": True, "lines": [], "detail": "尚未安装"}
-        proc = self._run(["logs", "--tail", str(tail), CONTAINER], timeout=30)
+        proc = self._run(["logs", "--tail", str(tail), current["container"]], timeout=30)
         text = (proc.stdout or "") + (proc.stderr or "")
         return {"ok": True, "lines": text.splitlines()[-tail:]}

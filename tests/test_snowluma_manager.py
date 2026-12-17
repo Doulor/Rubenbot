@@ -14,6 +14,7 @@ class FakeDocker:
         self.calls: list[list[str]] = []
         self.installed = False
         self.running = False
+        self.external = False
 
     def __call__(self, args, timeout):
         self.calls.append(args)
@@ -25,6 +26,11 @@ class FakeDocker:
                 return subprocess.CompletedProcess(args, 1, "", "no such container")
             state = "running" if self.running else "exited"
             return subprocess.CompletedProcess(args, 0, f"{str(self.running).lower()} {state}\n", "")
+        if cmd[0] == "ps":
+            lines = "magpie\tmagpie:latest\trunning\tUp 2 days\n"
+            if self.external:
+                lines += f"snowluma\t{IMAGE}\trunning\tUp 4 weeks\n"
+            return subprocess.CompletedProcess(args, 0, lines, "")
         if cmd[0] == "pull":
             return subprocess.CompletedProcess(args, 0, "pulled", "")
         if cmd[0] == "create":
@@ -74,6 +80,28 @@ def test_install_start_stop_logs(tmp_path):
     creates = [call for call in fake.calls if call[1] == "create"]
     mgr.install(accept_eula=True)
     assert [call for call in fake.calls if call[1] == "create"] == creates
+
+
+def test_external_container_detected(tmp_path):
+    fake = FakeDocker()
+    fake.external = True
+    mgr = manager(tmp_path, fake)
+    status = mgr.status()
+    assert status["installed"] is True
+    assert status["external"] is True
+    assert status["managed"] is False
+    assert status["running"] is True
+    assert status["container"] == "snowluma"
+    # 外部托管不重复安装、不归 bot 启停，日志可看
+    assert "外部托管" in mgr.install(accept_eula=True)["message"]
+    assert not any(call[1] == "create" for call in fake.calls)
+    with pytest.raises(RuntimeError):
+        mgr.start()
+    with pytest.raises(RuntimeError):
+        mgr.stop()
+    assert mgr.logs()["lines"] == ["line1", "line2"]
+    logs_call = next(call for call in fake.calls if call[1] == "logs")
+    assert logs_call[-1] == "snowluma"
 
 
 def test_no_docker_status(tmp_path):
