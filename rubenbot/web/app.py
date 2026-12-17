@@ -743,6 +743,21 @@ def create_app(state: WebState):
         require_session(request)
         return await check_update()
 
+    @app.post("/api/about/update/apply")
+    async def about_update_apply(request: Request):
+        require_session(request)
+        from .updater import UpdateError, apply_update
+
+        try:
+            result = await asyncio.to_thread(apply_update)
+        except UpdateError as exc:
+            raise ApiError(409, str(exc)) from exc
+        if result["status"] == "updated":
+            logger.info("WebUI 一键更新完成，重启进程生效：%s", result["message"])
+            state.request_restart(delay=1.0)
+            result["restarting"] = True
+        return result
+
     # ------------------------------------------------------------------
     # 概览
     # ------------------------------------------------------------------
@@ -2142,7 +2157,7 @@ def create_app(state: WebState):
             from websockets.asyncio.client import connect as ws_connect
         except ImportError:  # pragma: no cover - 旧版 websockets
             from websockets.client import connect as ws_connect  # type: ignore
-        target = "ws://127.0.0.1:5099/" + path
+        target = _SL_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
         if websocket.url.query:
             target += "?" + websocket.url.query
         try:

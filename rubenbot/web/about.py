@@ -122,7 +122,7 @@ async def check_update() -> dict:
             latest = latest.lower()
     except Exception:  # 代理配置、TLS、超时、GitHub 返回异常都只影响本次检查。
         return {"status": "error", "message": "检查失败，请稍后再试", "latest_commit": None,
-                "commit_url": None}
+                "commit_url": None, "can_apply": False, "apply_reason": None}
     local, _, _ = await asyncio.to_thread(current_commit)
     if not local:
         status, message = "unknown", "本地提交未知，无法判断是否有更新"
@@ -130,5 +130,8 @@ async def check_update() -> dict:
         status, message = "current", "已是最新"
     else:
         status, message = "available", f"有更新：{latest[:7]}"
+    from .updater import update_capability
+
+    capability = await asyncio.to_thread(update_capability, ROOT)
     return {"status": status, "message": message, "latest_commit": latest,
-            "commit_url": f"{REPOSITORY}/commit/{latest}"}
+            "commit_url": f"{REPOSITORY}/commit/{latest}", **capability}

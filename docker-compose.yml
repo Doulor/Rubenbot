@@ -1,0 +1,50 @@
+# RubenBot 推荐部署：bot + SnowLuma 双服务。
+#
+# 用法：
+#   cp config.example.yaml config.yaml   # 改模型、WebUI 口令；
+#                                        # webui.host 改 0.0.0.0，适配器 snowluma
+#                                        # 的 ws_url/http_url 改 ws://snowluma:3001、
+#                                        # http://snowluma:3000
+#   docker compose up -d --build
+#   浏览器打开 http://127.0.0.1:8765，进适配器页打开 SnowLuma WebUI 登录 QQ
+#
+# 更新：git pull && docker compose up -d --build（数据卷不动，配置不动）
+# 不挂 docker.sock：SnowLuma 作为独立服务跑，bot 不需要管理 Docker 的权限。
+services:
+  rubenbot:
+    build: .
+    image: rubenbot:local
+    container_name: rubenbot
+    restart: unless-stopped
+    environment:
+      # SnowLuma WebUI 反代上游指向同网络的 snowluma 服务
+      RUBENBOT_SNOWLUMA_WEBUI: http://snowluma:5099
+    ports:
+      # 只绑本机；要公网访问请走反向代理/隧道并务必设 WebUI 口令
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ./config.yaml:/app/config.yaml
+      - ./data:/app/data
+      - ./plugins:/app/plugins
+    depends_on:
+      - snowluma
+
+  snowluma:
+    # 上游镜像（自带 Linux QQ + WebUI）；使用前请确认接受其 EULA 与
+    # 源码可见非商业许可，RubenBot 不分发其本体。
+    image: motricseven7/snowluma:latest
+    container_name: rubenbot-snowluma
+    restart: unless-stopped
+    # 不发布端口：QQ 登录走 bot 的 /snowluma/ 反代，OneBot 只在内网互通
+    shm_size: 1g
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp=unconfined
+    environment:
+      SNOWLUMA_ACCEPT_EULA: "1"
+      SNOWLUMA_ACCEPT_PRIVACY: "1"
+    volumes:
+      - ./data/snowluma/data:/app/data
+      - ./data/snowluma/config:/app/.config
+      - ./data/snowluma/local:/app/.local/share

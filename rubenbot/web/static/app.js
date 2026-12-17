@@ -1155,14 +1155,38 @@ function aboutLink(url, label, title, className = "about-link") {
 
 function updateCheck() {
   const result = h("span", { class: "about-result", role: "status" }, "尚未检查");
+  const applyButton = h("button", { type: "button", class: "btn btn-sm btn-primary", hidden: true,
+    onclick: () => confirmDialog({
+      title: "立即更新 RubenBot？",
+      message: "将拉取最新代码、安装依赖并自动重启，期间 bot 会短暂离线。更新失败会自动回滚到当前版本。配置与数据不受影响。",
+      confirmText: "更新并重启",
+      onConfirm: async () => {
+        applyButton.disabled = true;
+        result.textContent = "正在更新（拉取代码、安装依赖）…";
+        try {
+          const applied = await api.post("/api/about/update/apply", {});
+          result.textContent = applied.message;
+          if (applied.restarting) {
+            result.textContent = "更新完成，正在重启，稍后自动刷新…";
+            setTimeout(() => location.reload(), 6000);
+          }
+        } catch (err) {
+          if (!(err instanceof Unauthorized)) result.textContent = err.message || "更新失败";
+          applyButton.disabled = false;
+        }
+      },
+    }) }, "立即更新");
   const button = h("button", { type: "button", class: "btn btn-sm", onclick: async () => {
     if (button.disabled) return;
     button.disabled = true;
+    applyButton.hidden = true;
     result.textContent = "正在检查…";
     try {
       const update = await api.get("/api/about/update");
       if (update.status === "available") {
-        result.replaceChildren("有更新：", aboutLink(update.commit_url, update.latest_commit.slice(0, 7), update.latest_commit));
+        result.replaceChildren("有更新：", aboutLink(update.commit_url, update.latest_commit.slice(0, 7), update.latest_commit),
+          update.can_apply ? "" : `（${update.apply_reason || "无法一键更新"}）`);
+        applyButton.hidden = !update.can_apply;
       } else {
         result.textContent = update.message;
       }
@@ -1170,7 +1194,7 @@ function updateCheck() {
       if (!(err instanceof Unauthorized)) result.textContent = "检查失败，请稍后再试";
     } finally { button.disabled = false; }
   } }, icon("refresh"), "检查更新");
-  return h("span", { class: "about-update" }, result, button);
+  return h("span", { class: "about-update" }, result, button, applyButton);
 }
 
 function aboutLayout(data) {

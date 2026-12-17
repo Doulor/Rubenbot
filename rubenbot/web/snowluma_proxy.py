@@ -29,13 +29,16 @@ browser_cache_ttl=14400 给 .js 静态资源盖了 4 小时浏览器缓存。
 
 from __future__ import annotations
 
+import os
 import re
 
 PREFIX = "/snowluma"
 # 静态资源版本段：改写逻辑变更时 bump，绕开浏览器/边缘旧缓存
 ASSET_SEGMENT = "_v3"
 ASSET_PREFIX = f"{PREFIX}/{ASSET_SEGMENT}"
-UPSTREAM = "http://127.0.0.1:5099"
+# Docker Compose 部署时 SnowLuma 在另一个容器里，用环境变量指过去
+# （如 http://snowluma:5099）；裸机部署默认本机 5099。
+UPSTREAM = os.environ.get("RUBENBOT_SNOWLUMA_WEBUI", "http://127.0.0.1:5099").rstrip("/")
 
 _INTERCEPTOR = """<script>
 (function () {

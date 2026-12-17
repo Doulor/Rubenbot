@@ -159,10 +159,12 @@ def test_update_check(client, monkeypatch, tmp_path, local, expected, message):
                               request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fetch)
-    assert client.get("/api/about/update").json() == {
-        "status": expected, "message": message, "latest_commit": LATEST,
-        "commit_url": f"{about.REPOSITORY}/commit/{LATEST}",
-    }
+    body = client.get("/api/about/update").json()
+    assert body["status"] == expected and body["message"] == message
+    assert body["latest_commit"] == LATEST
+    assert body["commit_url"] == f"{about.REPOSITORY}/commit/{LATEST}"
+    # tmp_path 不是 Git 工作树（或干净空仓），一键更新能力如实标注
+    assert body["can_apply"] is False and body["apply_reason"]
 
 
 @pytest.mark.parametrize("result", [httpx.ConnectError("机密"), httpx.ReadTimeout("机密"),
@@ -179,7 +181,8 @@ def test_update_check_failure(client, monkeypatch, result):
     response = client.get("/api/about/update")
     assert response.status_code == 200
     assert response.json() == {"status": "error", "message": "检查失败，请稍后再试",
-                               "latest_commit": None, "commit_url": None}
+                               "latest_commit": None, "commit_url": None,
+                               "can_apply": False, "apply_reason": None}
     assert client.get("/api/about").status_code == 200
 
 

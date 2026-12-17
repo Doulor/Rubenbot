@@ -7,6 +7,9 @@
 
 ### Added
 
+- **WebUI 一键更新 + Docker Compose 推荐部署**：关于页「检查更新」发现新版后，干净的 Git 工作树可点「立即更新」——快进拉取 `origin/main`、安装依赖、冒烟检查、自动重启，任一步失败自动回滚到更新前提交；工作树有未提交改动、本地与 `main` 分叉时拒绝并说明，绝不强推或覆盖用户代码。新增 `Dockerfile`、`docker-compose.yml`（bot + SnowLuma 双服务，数据/配置卷持久化，不挂 `docker.sock`，SnowLuma WebUI 反代上游可用 `RUBENBOT_SNOWLUMA_WEBUI` 环境变量指向同网络服务）；Docker 部署不在容器内自更新，关于页提示宿主机执行 `git pull && docker compose up -d --build`。长期接 QQ 推荐 Compose，本地试玩/改代码用 Git + venv 并享受一键更新。
+  - **机主验收用例**：Git 安装的实例在关于页检查更新，有新版时点「立即更新」确认，页面自动刷新后提交变新、bot 恢复连接；家里云部署副本点检查更新应如实显示无法一键更新的原因。
+
 - **适配器独立选项卡 + SnowLuma 本体一键安装**：适配器设置从「设置」里拿出来做一级选项卡（旧链接 `#/settings/adapters` 自动跳转），内分「适配器列表 / 网关与事件」两页。每个平台一张卡：运行状态徽标（运行中/已启用未运行/未启用，SnowLuma 带重连次数）、启停开关、连接参数折叠在卡内；此前只有 Console 与 SnowLuma 进表单，现在 Telegram（Bot Token/长轮询/会话白名单）与 QQ 官方（App ID/Secret/沙箱）也能在 WebUI 配置，密钥只回标记不回原文。SnowLuma 卡内加本体托管：宿主机有 Docker 时一键拉取上游镜像 `motricseven7/snowluma`（自带 Linux QQ 与 WebUI）建容器，端口只绑本机，数据卷落 `data/snowluma/`，可启停、看日志、跳 WebUI 登录 QQ；安装前必须确认接受 SnowLuma 的 EULA 与源码可见非商业许可（非 OSI 开源、与腾讯/QQ 无隶属），bot 不分发其本体。无 Docker 时明说并保留手动运行后填连接参数的路径。
   - **机主验收用例**：侧栏点「适配器」，四张卡状态一目了然；SnowLuma 卡点一键安装（确认许可后拉镜像建容器），启动后打开 WebUI 登录 QQ，bot 适配器连上；停止后状态变未运行。
 

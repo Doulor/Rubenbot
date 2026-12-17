@@ -125,10 +125,10 @@ test('更新仅由按钮触发，可重试；最新、可更新和失败都不�
     assert.equal(btn.disabled, true);
     assert.equal(result.textContent, '正在检查…');
     if (status === 'offline') run(`pending['/api/about/update'].reject(Error('内部详情'))`);
-    else run(`pending['/api/about/update'].resolve(${JSON.stringify({status, message: expected, latest_commit: sha, commit_url: `${repository}/commit/${sha}`})})`);
+    else run(`pending['/api/about/update'].resolve(${JSON.stringify({status, message: expected, latest_commit: sha, commit_url: `${repository}/commit/${sha}`, can_apply: status === 'available', apply_reason: null})})`);
     await check;
     assert.equal(result.textContent, expected);
-    if (status === 'available') assert.equal(result.querySelector('a').getAttribute('href'), `${repository}/commit/${sha}`);
+    if (status === 'available') { assert.equal(result.querySelector('a').getAttribute('href'), `${repository}/commit/${sha}`); assert.ok(view.walk().some(n => n.textContent === '立即更新' && !n.hidden)); }
     assert.equal(btn.disabled, false);
     assert.equal(view.querySelector('details'), license);
   }

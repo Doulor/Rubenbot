@@ -242,7 +242,25 @@ bot 对每个人的好感度、以及自己当下的心情，都由确定性规�
 
 ## 快速开始
 
-### 1. 安装
+### 推荐部署：Docker Compose（bot + SnowLuma 双服务）
+
+长期跑、接 QQ 的用户推荐 Docker Compose：不用装 Python 3.12，SnowLuma（自带 Linux QQ）与 bot 同网络互通，数据与配置走宿主机目录持久化。仓库自带 `Dockerfile` 与 `docker-compose.yml`，bot 不挂 `docker.sock`（不需要管理 Docker 的权限，SnowLuma 作为独立服务跑）。
+
+```bash
+git clone https://github.com/Doulor/Rubenbot.git && cd Rubenbot
+cp config.example.yaml config.yaml
+# 改 config.yaml：模型与密钥、webui.password、webui.host 改 0.0.0.0，
+# adapters.snowluma 的 ws_url/http_url 改 ws://snowluma:3001、http://snowluma:3000
+docker compose up -d --build
+```
+
+浏览器打开 `http://127.0.0.1:8765`，进「适配器」页打开 SnowLuma WebUI 登录 QQ（使用前确认接受 SnowLuma 的 EULA 与源码可见非商业许可）。WebUI 端口默认只绑宿主机 127.0.0.1；公网访问走反向代理/隧道并务必设口令。
+
+**Docker 更新**：`git pull && docker compose up -d --build`，`config.yaml`、`data/`、`plugins/` 都不动。容器内不做自更新（重建即丢），关于页会如实提示这条命令。
+
+只想本地试玩、或要改代码的，用下面的 Git + venv 安装；这种装法支持 WebUI 一键更新。
+
+### 1. 安装（Git + venv）
 
 需要 Python 3.12：
 
@@ -345,7 +363,7 @@ ConsoleAdapter 的输入格式：
 
 WebUI 当前包含概览、机器人/人设、模型、记忆、人物、群组与决策、插件市场、适配器、日志、设置和关于页面。适配器页每个平台一张卡（状态/启停/连接参数），SnowLuma 本体可经 Docker 一键安装托管（确认其 EULA 与非商业许可后拉上游镜像建容器，启停/日志/WebUI 入口都在卡内；无 Docker 时手动运行后填连接参数）。模型页可增删改提供商及其模型，为各角色选择跨提供商候选、调整优先级及 `failover` / `round_robin` / `random` 策略；群组页可查看决策日志和群定位；插件页区分市场发现、安装更新卸载启停、已安装插件配置与完整详情（介绍 / 版本作者 / 只读的权限声明与授权状态 / 触发方式 / 配置说明 / 启用状态）。群组定位为手写备注优先、自归纳其次，两者都空或当前是私聊时不注入。「记忆 → 画像与时间线」选定人物后，可查看画像和事件来源。移动端使用导航抽屉，页面切换优先使用路由缓存并隔离迟到响应；登录签名密钥落盘后，重启仍可维持有效会话。SnowLuma 的群名与成员名缓存在 SQLite，群名片按群区分；群卡和人物档案的「刷新名称」可重新取名，平台离线时保留旧资料。QQ 头像由浏览器直接请求 `qlogo.cn`（会向该域名发送对应的 QQ 号或群号），bot 不下载或存储图片。其他平台以及加载失败的头像使用名字首字色块。
 
-打开「关于」可核对运行版本、当前提交、各角色的首选模型与模型池策略，以及适配器状态和插件数。提交优先取部署盖戳 `.deploy-commit`，没有有效盖戳则读取本地 Git HEAD；都读不到时会说明原因。页面提供仓库、提交链接及可展开的 MIT 许可全文。点击「检查更新」才会由后端查询 GitHub `main`，只比较提交，不下载、不重启；超时或断网不影响查看本页。
+打开「关于」可核对运行版本、当前提交、各角色的首选模型与模型池策略，以及适配器状态和插件数。提交优先取部署盖戳 `.deploy-commit`，没有有效盖戳则读取本地 Git HEAD；都读不到时会说明原因。页面提供仓库、提交链接及可展开的 MIT 许可全文。点击「检查更新」才会由后端查询 GitHub `main` 比较提交；有新版且是干净的 Git 工作树时出现「立即更新」，点击后快进拉取、安装依赖、冒烟检查并自动重启，失败自动回滚到更新前提交，配置与数据不受影响。工作树有未提交改动、本地与 `main` 分叉、Docker 部署或非 Git 安装时不提供一键更新并说明原因（Docker 走 `git pull && docker compose up -d --build`）。手动更新等价于 `git pull && pip install -e ".[webui]"` 后重启。
 
 ### 在模型页选模型、核对可用性
 
