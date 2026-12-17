@@ -9,6 +9,12 @@ SnowLuma 前端是根路径部署（``/assets/...``、``/api/...``），挂到
 子路径下要做三件事：HTML 里绝对 src/href 加前缀；注入一小段脚本
 把 fetch/XHR/WebSocket 的绝对路径改写到前缀下；Set-Cookie 与
 Location 的路径同步改写。反代入口与 WebUI 共用会话鉴权。
+
+前端路由（TanStack Router）默认按根路径解析，/snowluma/ 会被判
+「页面不存在」。曾用拦截脚本先剥前缀、再定时回填地址栏，但路由
+是在鉴权异步完成后才挂载的，回填早已发生，已登录态必 404。
+现在改走正道：改写路由 bundle，给 createRouter 注入
+basepath=/snowluma，路由自己剥前缀、导航链接自带前缀。
 """
 
 from __future__ import annotations
@@ -49,43 +55,6 @@ _INTERCEPTOR = """<script>
   window.WebSocket = function (url, protocols) { return new OW(rw(url), protocols); };
   window.WebSocket.prototype = OW.prototype;
   Object.assign(window.WebSocket, OW);
-  // SnowLuma 前端路由按根路径解析（无 basename），pathname 带 /snowluma
-  // 前缀会被判「页面不存在」。加载前先把前缀剥掉让路由认路，再异步
-  // 回填地址栏前缀（刷新仍走反代）；导航同理，popstate 在捕获阶段先剥。
-  var oh = window.history;
-  var origPush = oh.pushState.bind(oh);
-  var origReplace = oh.replaceState.bind(oh);
-  function stripped() {
-    var p = location.pathname;
-    if (p === P) return "/" + location.search + location.hash;
-    if (p.startsWith(P + "/")) return p.slice(P.length) + location.search + location.hash;
-    return null;
-  }
-  function reprefix() {
-    setTimeout(function () {
-      if (!location.pathname.startsWith(P + "/") && location.pathname !== P) {
-        origReplace(oh.state, "", P + location.pathname + location.search + location.hash);
-      }
-    }, 0);
-  }
-  var s0 = stripped();
-  if (s0 !== null) { origReplace(oh.state, "", s0); reprefix(); }
-  function wrap(orig) {
-    return function (state, title, url) {
-      if (typeof url === "string" && (url === P || url.startsWith(P + "/"))) {
-        url = url.slice(P.length) || "/";
-      }
-      var r = orig(state, title, url);
-      reprefix();
-      return r;
-    };
-  }
-  oh.pushState = wrap(origPush);
-  oh.replaceState = wrap(origReplace);
-  window.addEventListener("popstate", function () {
-    var s = stripped();
-    if (s !== null) { origReplace(oh.state, "", s); reprefix(); }
-  }, true);
 })();
 </script>"""
 
@@ -112,4 +81,27 @@ def rewrite_set_cookie(value: str) -> str:
     return re.sub(r"(?i)(;\s*Path=)/(?=[;\s]|$)", r"\g<1>" + PREFIX + "/", value)
 
 
-__all__ = ["PREFIX", "UPSTREAM", "rewrite_html", "rewrite_location", "rewrite_set_cookie"]
+_ROUTER_MARKER = b"defaultPreload:`intent`"
+
+
+def rewrite_js(content: bytes) -> bytes:
+    """给 SnowLuma 路由 bundle 注入 basepath，让路由认 /snowluma 前缀。
+
+    只认 createRouter 的标志性参数组合；上游改版找不到标志时原样
+    返回（退回根路径解析，至少不把 bundle 改坏）。
+    """
+    if _ROUTER_MARKER in content and b"basepath:`" + PREFIX.encode() + b"`" not in content:
+        return content.replace(
+            _ROUTER_MARKER, b"basepath:`" + PREFIX.encode() + b"`," + _ROUTER_MARKER, 1
+        )
+    return content
+
+
+__all__ = [
+    "PREFIX",
+    "UPSTREAM",
+    "rewrite_html",
+    "rewrite_js",
+    "rewrite_location",
+    "rewrite_set_cookie",
+]

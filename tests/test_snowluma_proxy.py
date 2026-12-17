@@ -9,7 +9,7 @@ import pytest
 from rubenbot.config import Config
 from rubenbot.memory.store import MemoryStore
 from rubenbot.web.auth import SessionSigner
-from rubenbot.web.snowluma_proxy import rewrite_html, rewrite_location, rewrite_set_cookie
+from rubenbot.web.snowluma_proxy import rewrite_html, rewrite_js, rewrite_location, rewrite_set_cookie
 from rubenbot.web.state import WebState
 
 fastapi = pytest.importorskip("fastapi")
@@ -24,8 +24,8 @@ def test_rewrite_html_prefixes_assets_and_injects_interceptor():
     assert 'href="/snowluma/assets/a.css"' in out
     assert 'src="/snowluma/assets/b.js"' in out
     assert "/snowluma" in out.split("</head>")[0]  # 拦截脚本注入 head
-    # 前端路由按根路径解析：拦截脚本须剥 /snowluma 前缀再回填地址栏
-    assert "origReplace" in out and "popstate" in out
+    # 路由前缀靠 bundle 注入 basepath，不再剥地址栏（鉴权后挂载会 404）
+    assert "origReplace" not in out
 
 
 def test_rewrite_location_and_cookie():
@@ -56,3 +56,13 @@ def test_proxy_requires_login(tmp_path: Path):
         assert resp.headers["location"] == "/"
     finally:
         store.close()
+
+
+def test_rewrite_js_injects_router_basepath():
+    bundle = b"Uc=Or({routeTree:Pc,defaultPreload:`intent`,defaultNotFoundComponent:Mc})"
+    out = rewrite_js(bundle)
+    assert b"basepath:`/snowluma`,defaultPreload:`intent`" in out
+    # 幂等：已注入不重复加
+    assert rewrite_js(out) == out
+    # 无标志的普通 JS 原样返回
+    assert rewrite_js(b"console.log(1)") == b"console.log(1)"
