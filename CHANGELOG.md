@@ -21,7 +21,7 @@
 
 ### Fixed
 
-- **SnowLuma WebUI 公网打开跳本地 127.0.0.1**：适配器页「打开 SnowLuma WebUI」原先直链 `http://127.0.0.1:5099`，RubenBot 穿透到公网后用户浏览器会去连自己电脑的 127.0.0.1，到不了目标机。现在走 bot 同域 `/snowluma/` 反代到本机 5099（相对链接，本地与公网域名都指向目标机），与 WebUI 共用会话鉴权，HTML 资源路径、fetch/XHR/WebSocket、Cookie 与跳转路径同步改写到子路径下。
+- **SnowLuma WebUI 公网打开跳本地 127.0.0.1**：适配器页「打开 SnowLuma WebUI」原先直链 `http://127.0.0.1:5099`，RubenBot 穿透到公网后用户浏览器会去连自己电脑的 127.0.0.1，到不了目标机。现在走 bot 同域 `/snowluma/` 反代到本机 5099（相对链接，本地与公网域名都指向目标机），与 WebUI 共用会话鉴权，HTML 资源路径、fetch/XHR/WebSocket、Cookie 与跳转路径同步改写到子路径下。SnowLuma 前端路由按根路径解析（无 basename），pathname 带 `/snowluma` 前缀会被判「页面不存在」404，拦截脚本在加载前剥前缀让路由认路、再异步回填地址栏，导航与 popstate 同步处理，刷新仍走反代。
   - **机主验收用例**：经公网域名打开适配器页，点「打开 SnowLuma WebUI」，应进入目标机 SnowLuma 控制台而不是本地 127.0.0.1。
 - **SnowLuma 本体误报未安装**：本体检测此前只认 RubenBot 自己建的 `rubenbot-snowluma` 容器，家里云已有外部部署的 `snowluma` 容器（同镜像、运行中）时适配器页显示「本体未安装」。现在托管容器不存在时扫描已有 SnowLuma 容器（同镜像/同名，优先运行中），显示「外部托管运行中（容器名）」，不重复安装、不归 bot 启停（启停按钮隐藏、接口拒绝），日志与 WebUI 入口照常可用。
   - **机主验收用例**：家里云刷新适配器页，SnowLuma 本体显示外部托管运行中，不再显示未安装，也没有一键安装/启停按钮。

@@ -24,6 +24,8 @@ def test_rewrite_html_prefixes_assets_and_injects_interceptor():
     assert 'href="/snowluma/assets/a.css"' in out
     assert 'src="/snowluma/assets/b.js"' in out
     assert "/snowluma" in out.split("</head>")[0]  # 拦截脚本注入 head
+    # 前端路由按根路径解析：拦截脚本须剥 /snowluma 前缀再回填地址栏
+    assert "origReplace" in out and "popstate" in out
 
 
 def test_rewrite_location_and_cookie():
