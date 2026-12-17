@@ -9,7 +9,13 @@ import pytest
 from rubenbot.config import Config
 from rubenbot.memory.store import MemoryStore
 from rubenbot.web.auth import SessionSigner
-from rubenbot.web.snowluma_proxy import rewrite_html, rewrite_js, rewrite_location, rewrite_set_cookie
+from rubenbot.web.snowluma_proxy import (
+    rewrite_html,
+    rewrite_js,
+    rewrite_location,
+    rewrite_set_cookie,
+    strip_asset_segment,
+)
 from rubenbot.web.state import WebState
 
 fastapi = pytest.importorskip("fastapi")
@@ -21,8 +27,9 @@ from rubenbot.web.app import create_app  # noqa: E402
 def test_rewrite_html_prefixes_assets_and_injects_interceptor():
     html = '<html><head><link href="/assets/a.css"></head><body><script src="/assets/b.js"></script></body></html>'
     out = rewrite_html(html)
-    assert 'href="/snowluma/assets/a.css"' in out
-    assert 'src="/snowluma/assets/b.js"' in out
+    # 静态资源走带版本段路径，绕开浏览器/CF 边缘缓存的旧 bundle
+    assert 'href="/snowluma/_v3/assets/a.css"' in out
+    assert 'src="/snowluma/_v3/assets/b.js"' in out
     assert "/snowluma" in out.split("</head>")[0]  # 拦截脚本注入 head
     # 路由前缀靠 bundle 注入 basepath，不再剥地址栏（鉴权后挂载会 404）
     assert "origReplace" not in out
@@ -66,3 +73,15 @@ def test_rewrite_js_injects_router_basepath():
     assert rewrite_js(out) == out
     # 无标志的普通 JS 原样返回
     assert rewrite_js(b"console.log(1)") == b"console.log(1)"
+    # Vite 依赖表相对串改到版本段下（preload 助手拼根路径）
+    deps = b'm.f=["assets/overview.js","assets/overview.css"]'
+    assert rewrite_js(deps) == (
+        b'm.f=["snowluma/_v3/assets/overview.js","snowluma/_v3/assets/overview.css"]'
+    )
+
+
+def test_strip_asset_segment():
+    assert strip_asset_segment("_v3/assets/router.js") == "assets/router.js"
+    assert strip_asset_segment("_v3") == ""
+    assert strip_asset_segment("api/status") == "api/status"
+    assert strip_asset_segment("assets/router.js") == "assets/router.js"

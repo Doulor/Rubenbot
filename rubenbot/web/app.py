@@ -2054,7 +2054,13 @@ def create_app(state: WebState):
 
     from .snowluma_proxy import PREFIX as _SL_PREFIX
     from .snowluma_proxy import UPSTREAM as _SL_UPSTREAM
-    from .snowluma_proxy import rewrite_html, rewrite_js, rewrite_location, rewrite_set_cookie
+    from .snowluma_proxy import (
+        rewrite_html,
+        rewrite_js,
+        rewrite_location,
+        rewrite_set_cookie,
+        strip_asset_segment,
+    )
 
     @app.api_route(
         _SL_PREFIX + "/{path:path}",
@@ -2079,7 +2085,7 @@ def create_app(state: WebState):
             headers["cookie"] = "; ".join(kept)
         else:
             headers.pop("cookie", None)
-        url = f"{_SL_UPSTREAM}/{path}"
+        url = f"{_SL_UPSTREAM}/{strip_asset_segment(path)}"
         if request.url.query:
             url += "?" + request.url.query
         try:
@@ -2108,12 +2114,14 @@ def create_app(state: WebState):
         content_type = upstream.headers.get("content-type", "")
         if "text/html" in content_type:
             content = rewrite_html(content.decode("utf-8", "replace")).encode("utf-8")
-        elif "javascript" in content_type:
-            rewritten = rewrite_js(content)
-            if rewritten != content:
-                # 改写过的 bundle 不能被浏览器启发式缓存旧版（无 basepath 会 404）
-                out_headers["Cache-Control"] = "no-cache"
-                content = rewritten
+            out_headers["Cache-Control"] = "no-store"
+        elif "javascript" in content_type or "text/css" in content_type:
+            # 改写过的 bundle 绝不能被浏览器/边缘缓存旧版：CF 穿透时
+            # zone browser_cache_ttl 会给 .js 盖 4 小时缓存，旧 bundle
+            # 不认 /snowluma 前缀必 404（2026-12-17 三轮真因）
+            out_headers["Cache-Control"] = "no-store"
+            if "javascript" in content_type:
+                content = rewrite_js(content)
         response = Response(content=content, status_code=upstream.status_code, headers=out_headers)
         for cookie_value in set_cookies:
             response.headers.append("set-cookie", cookie_value)

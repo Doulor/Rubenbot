@@ -15,6 +15,16 @@ Location 的路径同步改写。反代入口与 WebUI 共用会话鉴权。
 是在鉴权异步完成后才挂载的，回填早已发生，已登录态必 404。
 现在改走正道：改写路由 bundle，给 createRouter 注入
 basepath=/snowluma，路由自己剥前缀、导航链接自带前缀。
+
+缓存坑（2026-12-17 三轮 404 真因）：第一版反代把上游 JS 原样
+透传、无 Cache-Control，经 Cloudflare 穿透时 zone 的
+browser_cache_ttl=14400 给 .js 静态资源盖了 4 小时浏览器缓存。
+之后两版修复（剥前缀、注入 basepath）改的都是同一 hashed 文件名
+的 bundle 内容，用户浏览器/CF 边缘一直吃旧 bundle，路由不认
+/snowluma 前缀必 404，服务端验活却全是新代码。对策：静态资源
+走带版本段的路径 /snowluma/_v3/assets/...（相对 import 自动跟随，
+浏览器与边缘缓存全部绕开），HTML/JS/CSS 响应一律 no-store；
+以后改写逻辑再变就 bump 版本段。
 """
 
 from __future__ import annotations
@@ -22,14 +32,19 @@ from __future__ import annotations
 import re
 
 PREFIX = "/snowluma"
+# 静态资源版本段：改写逻辑变更时 bump，绕开浏览器/边缘旧缓存
+ASSET_SEGMENT = "_v3"
+ASSET_PREFIX = f"{PREFIX}/{ASSET_SEGMENT}"
 UPSTREAM = "http://127.0.0.1:5099"
 
 _INTERCEPTOR = """<script>
 (function () {
   var P = "/snowluma";
+  var A = "/snowluma/_v3";
   function rw(u) {
     try {
       if (typeof u !== "string") return u;
+      if (u.startsWith("/assets/")) return A + u;
       if (u.startsWith("/") && !u.startsWith("//") && u !== P && !u.startsWith(P + "/")) return P + u;
       var url = new URL(u);
       if ((url.protocol === "ws:" || url.protocol === "wss:") &&
@@ -59,10 +74,16 @@ _INTERCEPTOR = """<script>
 </script>"""
 
 _ATTR_RE = re.compile(r'(\b(?:src|href)\s*=\s*")/(?!/)(?!snowluma/)')
+_ASSET_ATTR_RE = re.compile(r'(\b(?:src|href)\s*=\s*")/assets/')
 
 
 def rewrite_html(html: str) -> str:
-    """绝对资源路径加前缀，并注入 fetch/XHR/WS 路径改写脚本。"""
+    """绝对资源路径加前缀，并注入 fetch/XHR/WS 路径改写脚本。
+
+    /assets/* 走带版本段的路径，绕开浏览器/边缘缓存里的旧 bundle；
+    其余绝对路径（logo 等）加普通前缀。
+    """
+    html = _ASSET_ATTR_RE.sub(r"\g<1>" + ASSET_PREFIX + "/assets/", html)
     html = _ATTR_RE.sub(r"\g<1>" + PREFIX + "/", html)
     if "<head>" in html:
         html = html.replace("<head>", "<head>" + _INTERCEPTOR, 1)
@@ -91,15 +112,34 @@ def rewrite_js(content: bytes) -> bytes:
     返回（退回根路径解析，至少不把 bundle 改坏）。
     """
     if _ROUTER_MARKER in content and b"basepath:`" + PREFIX.encode() + b"`" not in content:
-        return content.replace(
+        content = content.replace(
             _ROUTER_MARKER, b"basepath:`" + PREFIX.encode() + b"`," + _ROUTER_MARKER, 1
+        )
+    # Vite 动态导入的依赖表是 "assets/x.js" 相对串，preload 助手会
+    # 拼成根路径 "/assets/x.js"（CSS 预加载失败、页面渲染报错）；
+    # 改成带版本段的相对串，拼出来正好是 /snowluma/_v3/assets/x.js
+    for quote in (b'"', b"'", b"`"):
+        content = content.replace(
+            quote + b"assets/", quote + ASSET_PREFIX.lstrip("/").encode() + b"/assets/"
         )
     return content
 
 
+def strip_asset_segment(path: str) -> str:
+    """把 /snowluma/_v3/assets/x 的版本段剥掉，还原上游路径。"""
+    if path == ASSET_SEGMENT:
+        return ""
+    if path.startswith(ASSET_SEGMENT + "/"):
+        return path[len(ASSET_SEGMENT) + 1 :]
+    return path
+
+
 __all__ = [
+    "ASSET_PREFIX",
+    "ASSET_SEGMENT",
     "PREFIX",
     "UPSTREAM",
+    "strip_asset_segment",
     "rewrite_html",
     "rewrite_js",
     "rewrite_location",
