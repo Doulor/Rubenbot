@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rubenbot"
-version = "0.1.0"
+version = "0.1.0b1"
 description = "以记忆为核心的拟人社交聊天 bot 框架"
 readme = "README.md"
 requires-python = ">=3.12"

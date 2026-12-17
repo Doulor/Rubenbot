@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [0.1.0-beta.1] - 2026-12-17
+
+第一个测试版。核心闭环完整：记忆、跨会话消息与记忆、合并转发展开、模型池故障转移、WebUI、插件市场、表情包（含停用）、链接解析、语音、QQ 空间工具、日志自查、适配器独立选项卡与 SnowLuma 本体一键安装、WebUI 一键更新、Docker Compose 推荐部署。
+
 ### Added
 
 - **WebUI 一键更新 + Docker Compose 推荐部署**：关于页「检查更新」发现新版后，干净的 Git 工作树可点「立即更新」——快进拉取 `origin/main`、安装依赖、冒烟检查、自动重启，任一步失败自动回滚到更新前提交；工作树有未提交改动、本地与 `main` 分叉时拒绝并说明，绝不强推或覆盖用户代码。新增 `Dockerfile`、`docker-compose.yml`（bot + SnowLuma 双服务，数据/配置卷持久化，不挂 `docker.sock`，SnowLuma WebUI 反代上游可用 `RUBENBOT_SNOWLUMA_WEBUI` 环境变量指向同网络服务）；Docker 部署不在容器内自更新，关于页提示宿主机执行 `git pull && docker compose up -d --build`。长期接 QQ 推荐 Compose，本地试玩/改代码用 Git + venv 并享受一键更新。
@@ -45,7 +49,7 @@
 - **X 链接解析不了——加 fxtwitter 路（第 37 项）**：2026-11-25 20:48 群友在群里让 bot 总结一条 `x.com/.../status/...`，bot 没解析出来。家里云实测根因不是解析器坏了，而是缺一条路：那台出口上 x.com 完全连不上，`publish.twitter.com` 的 oEmbed 也返回空，fxtwitter 能通（200，约 5.7 秒）。现在 core 感知层（`rubenbot/linkparse/service.py`）与链接详细解析插件（`plugins/link_detail/public.py`）用同一套顺序读推文：**fxtwitter 公开 JSON（`api.fxtwitter.com/<user>/status/<id>`）优先**，取它实际返回的作者、正文、发布时间与媒体信息；失败再走 x.com 网页，插件另保留 oEmbed 作中间后备（空 oEmbed 不再直接判失败，继续读网页）。镜像返回的作品 ID 与所请求的不一致时按读不到处理，不拿别的帖子或网页标题顶替；镜像只是读取手段，对外仍报原链接。镜像单次总耗时放宽到 10 秒（实测要 5～6 秒，默认 6 秒预算没余量），字节上限与逐跳 DNS / SSRF 校验不变；插件侧 `fetch_public_page` 增加可选的 `timeout` 参数，限制在 0.1～30 秒，X 那一跳显式传 10 秒。公开 JSON 的取值抽在 `rubenbot/linkparse/xapi.py`，两路共用而不各写一份。实测的 Frenchie_ 法语长帖在 `tests/test_link_x_fxtwitter.py` 里用构造响应回放：作者、正文、发布时间能取到；oEmbed 返回空时继续往后走；其他平台的提取器不受影响。线上实测仍待合并部署后由机主在群里重发同一条链接确认。
   - **机主验收用例**：在群里发一条公开的 X 推文链接并 @ bot 让它总结，bot 应能说出推文的作者和正文大意（不是「抓不到」）；发一条已被删除或不存在的推文 ID，bot 仍应如实说抓不到，不编内容。
 
-- **群聊起哄不等于来问原理（第 36 项）**：策划和正文共用本批呼叫、疑问和求助线索，配四对固定口吻示例；被点名时仍正面答足。只改场景上下文，不动开口裁定。[人设改写](PERSONA-DRAFT-register36.md)是待审草案，未替换运行文件。
+- **群聊起哄不等于来问原理（第 36 项）**：策划和正文共用本批呼叫、疑问和求助线索，配四对固定口吻示例；被点名时仍正面答足。只改场景上下文，不动开口裁定。[人设改写](docs/persona-drafts/PERSONA-DRAFT-register36.md)是待审草案，未替换运行文件。
 - **快手短链误报「抓不到」**：桌面作品页改用 `VisionVideoDetailPhoto` 后，链接详细解析仍能按落地页作品 ID 取到封面和公开信息；保留旧 `VisionVideoPhoto` 支持，不用推荐作品顶替。
 
 - **插件启用即信任（第 34 项）**：在 WebUI 显式启用插件时，先按已安装插件的本地 manifest 授权并记审计，再加载插件。市场卡片移除授权按钮，权限声明与授权状态在详情页只读展示。首次升级仅补齐已启用插件缺少的声明权限，不动停用插件；此后重启、重载和市场更新恢复都不扩权。执行期仍逐项检查，未授权调用照常拦截并记审计。
