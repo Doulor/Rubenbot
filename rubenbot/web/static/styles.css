@@ -3364,3 +3364,75 @@ button {
 .field-error:empty {
   display: none;
 }
+
+/* ---------------- 适配器 ---------------- */
+
+.adapter-list {
+  display: grid;
+  gap: 14px;
+}
+
+.adapter-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg, 16px);
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+  background: var(--surface-soft);
+}
+
+.adapter-card-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.adapter-card-head .row-main {
+  flex: 1;
+  min-width: 180px;
+}
+
+.adapter-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.adapter-fields {
+  border-top: 1px solid var(--hairline);
+  padding-top: 14px;
+}
+
+.adapter-manager {
+  border-top: 1px solid var(--hairline);
+  padding-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.adapter-manager-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.adapter-manager-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.adapter-logs {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-highest);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

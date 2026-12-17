@@ -115,7 +115,7 @@ function fmtPercent(value, digits = 0) {
 }
 
 const APP_NAMES = {
-  platform: { console: "终端", snowluma: "SnowLuma", recording: "测试" },
+  platform: { console: "终端", snowluma: "SnowLuma", telegram: "Telegram", qq_official: "QQ 官方", recording: "测试" },
 };
 
 function platformName(platform) {
@@ -574,8 +574,9 @@ const PAGES = {
   people: { title: "人物", sub: "见过的每个人和他们的档案", render: renderPeople },
   groups: { title: "群组与决策", sub: "查看群定位与会话决策记录", render: renderGroups },
   plugins: { title: "插件", sub: "发现与管理插件，或调整已安装插件的配置", render: renderPlugins },
+  adapters: { title: "适配器", sub: "各平台连接的启停、状态与参数", render: renderAdapters },
   logs: { title: "日志", sub: "最近的运行日志", render: renderLogs },
-  settings: { title: "设置", sub: "搜索、主动触达、适配器与运行环境", render: renderSettings },
+  settings: { title: "设置", sub: "搜索、主动触达与运行环境", render: renderSettings },
   about: { title: "关于", sub: "认识 RubenBot，查看更新与开源项目", render: renderAbout },
 };
 
@@ -606,6 +607,8 @@ function rememberPage(key, entry) {
 function currentRoute() {
   const raw = location.hash.replace(/^#\/?/, "");
   if (raw === "settings/model") return { page: "models", param: "" };
+  // 旧链接 #/settings/adapters 已搬到独立选项卡
+  if (raw === "settings/adapters") return { page: "adapters", param: "adapters" };
   const [page, ...rest] = raw.split("/");
   return { page: PAGES[page] ? page : "overview", param: rest.join("/") };
 }
@@ -645,7 +648,7 @@ async function renderRoute() {
   }
   const view = $("#view");
   const routeChanged = route.page !== state.page || route.param !== state.param;
-  const subpage = routeChanged && route.page === state.page && ["bot", "settings", "plugins"].includes(route.page);
+  const subpage = routeChanged && route.page === state.page && ["bot", "settings", "plugins", "adapters"].includes(route.page);
   const previous = subpage ? {
     menu: Motion.selection(view.querySelector(".settings-menu")),
     tab: Motion.selection(view.querySelector(".plugin-tabs")),
@@ -1056,6 +1059,7 @@ async function renderOverview(view, param, entry = {}) {
       "适配器",
       {
         flush: true,
+        actions: [h("a", { class: "btn btn-sm btn-ghost", href: "#/adapters" }, "管理", icon("caret"))],
         body: h(
           "div",
           { class: "rows" },
@@ -1075,7 +1079,7 @@ async function renderOverview(view, param, entry = {}) {
                       : h("span", { class: "tag outline" }, "未启用"))
                 )
               )
-            : [emptyState("plug", "没有启用适配器", "在设置里配置 console 或 snowluma")]
+            : [emptyState("plug", "没有启用适配器", "到适配器页启用一个平台连接")]
         ),
       }
     );
@@ -4224,73 +4228,172 @@ function fieldGrid(defs, draft) {
   );
 }
 
+/** SnowLuma 本体托管：Docker 一键安装 / 启停 / 日志（状态以接口为准）。 */
+function snowlumaManagerNode() {
+  const statusLine = h("span", { class: "field-hint" }, "本体状态读取中…");
+  const logBox = h("pre", { class: "adapter-logs", hidden: true });
+  const buttons = {};
+  const mkBtn = (key, label, onclick) => {
+    const btn = h("button", { class: "btn btn-sm", type: "button", onclick }, label);
+    buttons[key] = btn;
+    return btn;
+  };
+  const refresh = async () => {
+    try {
+      const data = await api.get("/api/adapters/snowluma/status");
+      const label = !data.docker_available
+        ? "宿主机没有 Docker，无法一键安装；可手动运行 SnowLuma 后填上方连接参数"
+        : data.running
+        ? `本体运行中（容器 ${data.container}）`
+        : data.installed
+        ? "本体已安装，未运行"
+        : "本体未安装";
+      statusLine.textContent = data.detail ? `${label} · ${data.detail}` : label;
+      buttons.install.hidden = Boolean(data.installed) || !data.docker_available;
+      buttons.start.hidden = !data.installed || Boolean(data.running);
+      buttons.stop.hidden = !data.running;
+      buttons.logs.hidden = !data.installed;
+      buttons.webui.hidden = !data.running;
+    } catch (err) {
+      if (!(err instanceof Unauthorized)) statusLine.textContent = "本体状态读取失败";
+    }
+  };
+  const act = async (action, body) => {
+    const data = await api.post(`/api/adapters/snowluma/${action}`, body || {});
+    if (data.message) toast(data.message);
+    await refresh();
+    return data;
+  };
+  const installBtn = mkBtn("install", "一键安装本体", () => {
+    confirmDialog({
+      title: "安装 SnowLuma 本体？",
+      message: "将从上游镜像仓库拉取 motricseven7/snowluma（自带 Linux QQ 与 WebUI，体积较大）并创建容器，端口只绑本机。SnowLuma 是源码可见非商业许可、与腾讯/QQ 无隶属关系；点「接受并安装」即表示你接受其 EULA 与隐私条款，风险自负。",
+      confirmText: "接受并安装",
+      onConfirm: async () => {
+        statusLine.textContent = "正在拉取镜像并创建容器，可能要几分钟…";
+        await act("install", { accept_eula: true });
+      },
+    });
+  });
+  const node = h("div", { class: "adapter-manager" },
+    h("div", { class: "adapter-manager-head" },
+      h("strong", {}, "SnowLuma 本体"),
+      statusLine),
+    h("div", { class: "adapter-manager-actions" },
+      installBtn,
+      mkBtn("start", "启动", () => act("start").catch((err) => { if (!(err instanceof Unauthorized)) toast(err.message, "error"); })),
+      mkBtn("stop", "停止", () => act("stop").catch((err) => { if (!(err instanceof Unauthorized)) toast(err.message, "error"); })),
+      mkBtn("logs", "看日志", async () => {
+        try {
+          const data = await act("logs");
+          logBox.hidden = false;
+          logBox.textContent = (data.lines || []).join("\n") || "（暂无日志）";
+        } catch (err) {
+          if (!(err instanceof Unauthorized)) toast(err.message, "error");
+        }
+      }),
+      (() => {
+        const link = h("a", { class: "btn btn-sm", href: "http://127.0.0.1:5099", target: "_blank", rel: "noreferrer" }, "打开 SnowLuma WebUI");
+        buttons.webui = link;
+        return link;
+      })()),
+    logBox);
+  refresh();
+  return node;
+}
+
 function adaptersEditor(draft, secrets) {
   const adapters = draft.adapters || (draft.adapters = {});
-  const consoleCfg = adapters.console || (adapters.console = { enabled: false });
-  const snow = adapters.snowluma || (adapters.snowluma = {});
+  const defs = [
+    {
+      name: "snowluma", title: "SnowLuma（QQ · OneBot v11）", iconName: "pulse",
+      sub: "正向 WS 收事件、HTTP API 发消息",
+      fields: [
+        { path: "adapters.snowluma.ws_url", label: "WebSocket 地址", hint: "OneBot v11 正向 WS，例如 ws://127.0.0.1:3001" },
+        { path: "adapters.snowluma.http_url", label: "HTTP 地址", hint: "发送消息用的 HTTP API，例如 http://127.0.0.1:3000" },
+        { path: "adapters.snowluma.access_token", label: "Access Token", kind: "password",
+          hint: "OneBot 的鉴权 token，留空表示不鉴权",
+          secretSet: Boolean(secrets["adapters.snowluma.access_token"]) },
+        { path: "adapters.snowluma.self_id", label: "Bot 的 QQ 号", hint: "可选，留空则从事件里自动获取" },
+      ],
+    },
+    {
+      name: "telegram", title: "Telegram（Bot API）", iconName: "chat",
+      sub: "长轮询收消息，不需要公网回调地址",
+      fields: [
+        { path: "adapters.telegram.bot_token", label: "Bot Token", kind: "password",
+          hint: "找 @BotFather 创建 bot 拿 token；留空保留原值",
+          secretSet: Boolean(secrets["adapters.telegram.bot_token"]) },
+        { path: "adapters.telegram.poll_timeout", label: "长轮询超时（秒）", kind: "number", step: "1", min: 0 },
+        { path: "adapters.telegram.allowed_chat_ids", label: "允许的会话 ID", kind: "list", wide: true,
+          placeholder: "例如 -1001234567890", hint: "留空表示不限；填了只处理这些 chat_id" },
+        { path: "adapters.telegram.offset_file", label: "Offset 落盘文件", hint: "重启后不重复消费；留空不落盘" },
+      ],
+    },
+    {
+      name: "qq_official", title: "QQ 官方机器人", iconName: "plug",
+      sub: "q.qq.com 开放平台，与 OneBot 通道独立",
+      fields: [
+        { path: "adapters.qq_official.app_id", label: "App ID", hint: "开放平台「开发设置」里拿" },
+        { path: "adapters.qq_official.client_secret", label: "Client Secret", kind: "password",
+          hint: "留空保留原值",
+          secretSet: Boolean(secrets["adapters.qq_official.client_secret"]) },
+        { path: "adapters.qq_official.sandbox", label: "沙箱环境", kind: "switch", hint: "提审前联调用沙箱域名" },
+        { path: "adapters.qq_official.download_images", label: "下载入站图片", kind: "switch" },
+      ],
+    },
+    {
+      name: "console", title: "Console（终端调试）", iconName: "logs",
+      sub: "从 stdin 读消息、往 stdout 回复",
+      fields: [],
+    },
+  ];
 
-  const snowFields = h(
-    "div",
-    { class: "settings-fields", style: { marginTop: "6px" } },
-    settingsField(
-      { path: "adapters.snowluma.ws_url", label: "WebSocket 地址", hint: "OneBot v11 正向 WS，例如 ws://127.0.0.1:3001" },
-      draft
-    ),
-    settingsField(
-      { path: "adapters.snowluma.http_url", label: "HTTP 地址", hint: "发送消息用的 HTTP API，例如 http://127.0.0.1:3000" },
-      draft
-    ),
-    settingsField(
-      {
-        path: "adapters.snowluma.access_token",
-        label: "Access Token",
-        kind: "password",
-        hint: "OneBot 的鉴权 token，留空表示不鉴权",
-        secretSet: Boolean(secrets["adapters.snowluma.access_token"]),
-      },
-      draft
-    ),
-    settingsField(
-      { path: "adapters.snowluma.self_id", label: "Bot 的 QQ 号", hint: "可选，留空则从事件里自动获取" },
-      draft
-    )
-  );
-  snowFields.hidden = !snow.enabled;
+  const badges = {};
+  const cards = defs.map((def) => {
+    const cfg = adapters[def.name] || (adapters[def.name] = { enabled: false });
+    const badge = h("span", { class: "tag outline" }, cfg.enabled ? "已启用 · 状态读取中" : "未启用");
+    badges[def.name] = badge;
+    const fields = def.fields.length
+      ? h("div", { class: "settings-fields adapter-fields" },
+          ...def.fields.map((field) => settingsField(field, draft)))
+      : null;
+    if (fields) fields.hidden = !cfg.enabled;
+    const toggle = switchField(Boolean(cfg.enabled), (value) => {
+      cfg.enabled = value;
+      if (fields) fields.hidden = !value;
+      badge.className = `tag ${value ? "warn" : "outline"}`;
+      badge.textContent = value ? "已启用 · 保存并重启后生效" : "未启用";
+    }, { label: `启用 ${def.title}` });
+    return h("section", { class: "adapter-card", "data-adapter": def.name },
+      h("div", { class: "adapter-card-head" },
+        h("div", { class: "plugin-icon" }, icon(def.iconName)),
+        h("div", { class: "row-main" },
+          h("div", { class: "row-title" }, def.title),
+          h("div", { class: "row-sub" }, def.sub)),
+        badge,
+        h("div", { class: "adapter-toggle" },
+          h("span", { class: "field-hint" }, "启用"), toggle)),
+      fields,
+      def.name === "snowluma" ? snowlumaManagerNode() : null);
+  });
 
-  return h(
-    "div",
-    { style: { display: "grid", gap: "12px" } },
-    h(
-      "div",
-      { class: "plugin-row", style: { padding: "0", borderTop: "0" } },
-      h("div", { class: "plugin-icon" }, icon("plugins")),
-      h(
-        "div",
-        { class: "row-main" },
-        h("div", { class: "row-title" }, "Console（终端调试）"),
-        h("div", { class: "row-sub" }, "从 stdin 读消息、往 stdout 回复；改配置后需重启")
-      ),
-      switchField(Boolean(consoleCfg.enabled), (value) => {
-        consoleCfg.enabled = value;
-      }, { label: "启用 Console 适配器" })
-    ),
-    h(
-      "div",
-      { class: "plugin-row", style: { padding: "0", borderTop: "1px solid var(--border)" } },
-      h("div", { class: "plugin-icon" }, icon("pulse")),
-      h(
-        "div",
-        { class: "row-main" },
-        h("div", { class: "row-title" }, "SnowLuma（OneBot v11）"),
-        h("div", { class: "row-sub" }, "正向 WS 收事件、HTTP API 发消息；连接参数改动需重启")
-      ),
-      switchField(Boolean(snow.enabled), (value) => {
-        snow.enabled = value;
-        snowFields.hidden = !value;
-      }, { label: "启用 SnowLuma 适配器" })
-    ),
-    snowFields
-  );
+  // 运行状态以概览接口为准回填徽标；读不到就保留配置口径，不挡编辑
+  api.get("/api/overview").then((data) => {
+    for (const item of data.adapters || []) {
+      const badge = badges[item.name];
+      if (!badge) continue;
+      if (item.running) {
+        badge.className = "tag good";
+        badge.textContent = item.reconnects ? `运行中 · 重连 ${item.reconnects} 次` : "运行中";
+      } else if (item.enabled) {
+        badge.className = "tag warn";
+        badge.textContent = "已启用 · 未运行";
+      }
+    }
+  }).catch(() => {});
+
+  return h("div", { class: "adapter-list" }, ...cards);
 }
 
 /** 同名连接只提交变动的参数；数组/映射保留顺序、重复参数和空字符串。 */
@@ -5153,8 +5256,8 @@ function settingsCardSpecs(draft, secrets, pluginsAvailable, observations, histo
     },
     {
       path: "adapters.console",
-      node: card("适配器", {
-        hint: "连接参数改动需重启",
+      node: card("平台连接", {
+        hint: "启停与连接参数改动需重启后生效",
         body: adaptersEditor(draft, secrets),
       }),
     },
@@ -5618,6 +5721,10 @@ async function renderModels(view, sub, entry) {
 
 async function renderSettings(view, sub, entry) {
   return renderSettingsGroup(view, "settings", sub, entry);
+}
+
+async function renderAdapters(view, sub, entry) {
+  return renderSettingsGroup(view, "adapters", sub, entry);
 }
 
 /* ------------------------------------------------------------------ */

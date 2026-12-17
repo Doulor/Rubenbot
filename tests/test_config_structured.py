@@ -221,7 +221,7 @@ def test_structured_config_covers_every_field(config):
     assert view["database_path"] == config.database_path
     assert view["background_check_minutes"] == config.background_check_minutes
     assert view["log_level"] == config.log_level
-    assert set(view["adapters"]) == {"console", "snowluma"}
+    assert set(view["adapters"]) == {"console", "snowluma", "telegram", "qq_official"}
     # 密钥一律留空，只用标记说明是否已设置
     assert view["llm"]["api_key"] == ""
     assert view["webui"]["password"] == ""
@@ -269,9 +269,10 @@ def test_settings_layout_pages_and_groups():
         "computer",
         "mcp",
         "reminder",
-        "adapters",
         "system",
     ]
+    # 适配器已从设置里拿出来做独立选项卡
+    assert [page["id"] for page in groups["adapters"]["pages"]] == ["adapters", "gateway"]
     emoji = next(page for page in groups["bot"]["pages"] if page["id"] == "emoji")
     assert "empty" not in emoji
     assigned = assign_pages(structured_config(Config()))
@@ -320,7 +321,7 @@ def test_settings_layout_api_exposes_rules(client):
     """前端只按 /api/config 的 layout 渲染，后端不能再让前端维护第二份清单。"""
     body = client.get("/api/config").json()
     layout = body["layout"]
-    assert {group["id"] for group in layout["groups"]} == {"bot", "models", "settings"}
+    assert {group["id"] for group in layout["groups"]} == {"bot", "models", "adapters", "settings"}
     assert layout["rules"]
     paths = field_paths(body["structured"])
     covered = [path for path in paths if resolve_page(path)]

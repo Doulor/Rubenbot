@@ -34,7 +34,7 @@ from ..linkparse.settings import DELIVERIES, MODES
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 MODEL_NAME_MAX_LEN = 120
-ADAPTER_NAMES = ("console", "snowluma")
+ADAPTER_NAMES = ("console", "snowluma", "telegram", "qq_official")
 
 SNOWLUMA_DEFAULTS = {
     "ws_url": "ws://127.0.0.1:3001",
@@ -51,6 +51,8 @@ SECRET_PATHS = (
     "voice.stt_api_key",
     "voice.tts_api_key",
     "adapters.snowluma.access_token",
+    "adapters.telegram.bot_token",
+    "adapters.qq_official.client_secret",
     "stickers.embedding_api_key",
     "webui.password",
 )
@@ -104,16 +106,25 @@ SETTINGS_GROUPS: tuple[dict[str, Any], ...] = (
         "pages": ({"id": "models", "title": "模型"},),
     },
     {
+        "id": "adapters",
+        "route": "adapters",
+        "title": "适配器",
+        "sub": "各平台连接的启停、状态与参数",
+        "pages": (
+            {"id": "adapters", "title": "适配器列表", "sub": "每个平台一张卡：状态、启停与连接参数"},
+            {"id": "gateway", "title": "网关与事件", "sub": "模型调用平台接口与事件通道的开关"},
+        ),
+    },
+    {
         "id": "settings",
         "route": "settings",
         "title": "设置",
-        "sub": "搜索、主动触达、适配器与运行环境",
+        "sub": "搜索、主动触达与运行环境",
         "pages": (
             {"id": "search", "title": "搜索", "sub": "web_search 的渠道顺序与密钥"},
             {"id": "computer", "title": "操作电脑", "sub": "真机授权、访客限额与最近操作记录"},
             {"id": "mcp", "title": "MCP 工具", "sub": "外部服务器、连接超时与工具调用限制"},
             {"id": "reminder", "title": "提醒与主动", "sub": "提醒工具与冷场开口"},
-            {"id": "adapters", "title": "适配器", "sub": "Console 与 OneBot 连接参数"},
             {"id": "system", "title": "系统", "sub": "WebUI、插件、路径与运行参数"},
         ),
     },
@@ -153,8 +164,8 @@ _SETTINGS_PAGE_RULES: tuple[tuple[str, str], ...] = (
     ("reminder", "reminder"),
     ("proactive", "reminder"),
     ("adapters", "adapters"),
-    # 网关与事件通道是适配器的能力开关，跟连接参数放同一页
-    ("gateway", "adapters"),
+    # 网关与事件通道是适配器的能力开关，在适配器选项卡的第二页
+    ("gateway", "gateway"),
     # 系统页兜底：运行环境与不属于 bot 本体的零散项
     ("webui", "system"),
     ("plugins", "system"),
@@ -296,6 +307,8 @@ def structured_config(config: Config) -> dict[str, Any]:
     stt_key = voice.pop("stt_api_key", "")
     tts_key = voice.pop("tts_api_key", "")
     access_token = snow.get("access_token", "")
+    telegram = config.telegram_config()
+    qq_official = config.qq_official_options()
 
     return {
         "llm": llm,
@@ -358,6 +371,20 @@ def structured_config(config: Config) -> dict[str, Any]:
                 "access_token": "",
                 "self_id": "" if snow.get("self_id") is None else str(snow.get("self_id")),
             },
+            "telegram": {
+                "enabled": "telegram" in enabled,
+                "bot_token": "",
+                "poll_timeout": telegram.poll_timeout,
+                "allowed_chat_ids": list(telegram.allowed_chat_ids),
+                "offset_file": telegram.offset_file,
+            },
+            "qq_official": {
+                "enabled": "qq_official" in enabled,
+                "app_id": qq_official.app_id,
+                "client_secret": "",
+                "sandbox": qq_official.sandbox,
+                "download_images": qq_official.download_images,
+            },
         },
         "webui": {**webui, "password": ""},
         "background_check_minutes": config.background_check_minutes,
@@ -369,6 +396,8 @@ def structured_config(config: Config) -> dict[str, Any]:
             "voice.stt_api_key": bool(stt_key),
             "voice.tts_api_key": bool(tts_key),
             "adapters.snowluma.access_token": bool(access_token),
+            "adapters.telegram.bot_token": bool(telegram.bot_token),
+            "adapters.qq_official.client_secret": bool(qq_official.client_secret),
             "stickers.embedding_api_key": bool(config.stickers.embedding_api_key),
             "webui.password": bool(password),
         },
@@ -1303,6 +1332,43 @@ def _validate_adapters(section: dict[str, Any], v: _Validator) -> dict[str, Any]
             out[name] = {}
             continue
         entry: dict[str, Any] = {}
+        if name == "telegram":
+            if "bot_token" in options:
+                copied = {"bot_token": options["bot_token"]}
+                _prune_secret(copied, "bot_token")
+                if "bot_token" in copied:
+                    entry["bot_token"] = str(copied["bot_token"])
+            if "poll_timeout" in options:
+                value = v.number(options["poll_timeout"], "adapters.telegram.poll_timeout", minimum=0)
+                if value is not None:
+                    entry["poll_timeout"] = value
+            if "allowed_chat_ids" in options:
+                ids = v.string_list(options["allowed_chat_ids"], "adapters.telegram.allowed_chat_ids")
+                if ids is not None:
+                    entry["allowed_chat_ids"] = ids
+            if "offset_file" in options:
+                value = v.text(options["offset_file"], "adapters.telegram.offset_file", allow_empty=True)
+                if value is not None:
+                    entry["offset_file"] = value
+            out[name] = entry
+            continue
+        if name == "qq_official":
+            if "app_id" in options:
+                value = v.text(options["app_id"], "adapters.qq_official.app_id", allow_empty=True)
+                if value is not None:
+                    entry["app_id"] = value
+            if "client_secret" in options:
+                copied = {"client_secret": options["client_secret"]}
+                _prune_secret(copied, "client_secret")
+                if "client_secret" in copied:
+                    entry["client_secret"] = str(copied["client_secret"])
+            for key in ("sandbox", "download_images"):
+                if key in options:
+                    value = v.boolean(options[key], f"adapters.qq_official.{key}")
+                    if value is not None:
+                        entry[key] = value
+            out[name] = entry
+            continue
         for key in ("ws_url", "http_url"):
             if key in options:
                 value = v.text(options[key], f"adapters.snowluma.{key}")

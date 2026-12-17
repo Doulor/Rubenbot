@@ -10,6 +10,7 @@
 - ``POST /api/logout``          退出
 - ``GET  /api/me``              当前会话
 - ``GET  /api/overview``        概览：运行状态、计数、最近决策
+- ``GET/POST /api/adapters/snowluma/*``  SnowLuma 本体托管（Docker 安装/启停/日志）
 - ``GET  /api/memories``        记忆搜索/浏览（person_id、q、limit、offset）
 - ``POST /api/memories``        手动新增
 - ``PUT  /api/memories/{id}``   编辑
@@ -785,6 +786,46 @@ def create_app(state: WebState):
                 "auth_required": state.auth_required,
             },
         }
+
+    # ------------------------------------------------------------------
+    # SnowLuma 本体托管（Docker 一键安装 / 启停 / 日志）
+    # ------------------------------------------------------------------
+
+    def snowluma_manager():
+        from ..snowluma_manager import SnowLumaManager
+
+        manager = state.extras.get("snowluma_manager")
+        if manager is None:
+            manager = SnowLumaManager()
+            state.extras["snowluma_manager"] = manager
+        return manager
+
+    @app.get("/api/adapters/snowluma/status")
+    async def snowluma_status(request: Request):
+        require_session(request)
+        return {"ok": True, **await asyncio.to_thread(snowluma_manager().status)}
+
+    @app.post("/api/adapters/snowluma/{action}")
+    async def snowluma_action(request: Request, action: str):
+        require_session(request)
+        manager = snowluma_manager()
+        try:
+            if action == "install":
+                body = await request.json() if await request.body() else {}
+                result = await asyncio.to_thread(
+                    manager.install, accept_eula=bool((body or {}).get("accept_eula"))
+                )
+            elif action == "start":
+                result = await asyncio.to_thread(manager.start)
+            elif action == "stop":
+                result = await asyncio.to_thread(manager.stop)
+            elif action == "logs":
+                result = await asyncio.to_thread(manager.logs)
+            else:
+                return JSONResponse({"ok": False, "error": "未知动作"}, status_code=404)
+        except (ValueError, RuntimeError) as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return {"ok": True, **result}
 
     # ------------------------------------------------------------------
     # 记忆
