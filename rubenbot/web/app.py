@@ -2048,6 +2048,127 @@ def create_app(state: WebState):
             headers={"Cache-Control": "public, max-age=3600"},
         )
 
+    # ------------------------------------------------------------------
+    # SnowLuma WebUI 同域反代（公网穿透时不跳用户本地 127.0.0.1）
+    # ------------------------------------------------------------------
+
+    from .snowluma_proxy import PREFIX as _SL_PREFIX
+    from .snowluma_proxy import UPSTREAM as _SL_UPSTREAM
+    from .snowluma_proxy import rewrite_html, rewrite_location, rewrite_set_cookie
+
+    @app.api_route(
+        _SL_PREFIX + "/{path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+        include_in_schema=False,
+    )
+    async def snowluma_webui_proxy(request: Request, path: str):
+        if not current_session(request):
+            return RedirectResponse("/", status_code=302)
+        import httpx
+        from fastapi.responses import Response
+
+        headers = {
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() not in ("host", "content-length", "connection")
+        }
+        # 不把 bot 会话 cookie 透传给 SnowLuma；它自己的 cookie 照常带。
+        cookie = headers.get("cookie", "")
+        kept = [c.strip() for c in cookie.split(";") if c.strip() and not c.strip().startswith(COOKIE_NAME + "=")]
+        if kept:
+            headers["cookie"] = "; ".join(kept)
+        else:
+            headers.pop("cookie", None)
+        url = f"{_SL_UPSTREAM}/{path}"
+        if request.url.query:
+            url += "?" + request.url.query
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=False) as client:
+                upstream = await client.request(
+                    request.method, url, headers=headers, content=await request.body()
+                )
+        except httpx.HTTPError:
+            return JSONResponse(
+                {"ok": False, "error": "SnowLuma WebUI 未响应（本体未运行或端口 5099 不通）"},
+                status_code=502,
+            )
+        out_headers: dict[str, str] = {}
+        set_cookies = []
+        for k, v in upstream.headers.multi_items():
+            lk = k.lower()
+            if lk in ("content-length", "content-encoding", "transfer-encoding", "connection"):
+                continue
+            if lk == "set-cookie":
+                set_cookies.append(rewrite_set_cookie(v))
+            elif lk == "location":
+                out_headers[k] = rewrite_location(v)
+            else:
+                out_headers[k] = v
+        content = upstream.content
+        if "text/html" in upstream.headers.get("content-type", ""):
+            content = rewrite_html(content.decode("utf-8", "replace")).encode("utf-8")
+        response = Response(content=content, status_code=upstream.status_code, headers=out_headers)
+        for cookie_value in set_cookies:
+            response.headers.append("set-cookie", cookie_value)
+        return response
+
+    @app.websocket(_SL_PREFIX + "/{path:path}")
+    async def snowluma_webui_ws(websocket, path: str):
+        from fastapi import WebSocketDisconnect
+
+        sign = signer()
+        authed = True
+        if sign is not None and sign.auth_required:
+            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
+        if not authed:
+            await websocket.close(code=4401)
+            return
+        try:
+            from websockets.asyncio.client import connect as ws_connect
+        except ImportError:  # pragma: no cover - 旧版 websockets
+            from websockets.client import connect as ws_connect  # type: ignore
+        target = "ws://127.0.0.1:5099/" + path
+        if websocket.url.query:
+            target += "?" + websocket.url.query
+        try:
+            upstream = await ws_connect(target, max_size=None)
+        except Exception:  # noqa: BLE001 - 本体未运行就关连接
+            await websocket.close(code=4502)
+            return
+        await websocket.accept()
+
+        async def _to_upstream():
+            try:
+                while True:
+                    msg = await websocket.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    if msg.get("bytes") is not None:
+                        await upstream.send(msg["bytes"])
+                    elif msg.get("text") is not None:
+                        await upstream.send(msg["text"])
+            except WebSocketDisconnect:
+                pass
+            finally:
+                await upstream.close()
+
+        async def _to_client():
+            try:
+                async for msg in upstream:
+                    if isinstance(msg, bytes):
+                        await websocket.send_bytes(msg)
+                    else:
+                        await websocket.send_text(msg)
+            except Exception:  # noqa: BLE001 - 上游断开即关客户端
+                pass
+            finally:
+                try:
+                    await websocket.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        await asyncio.gather(_to_upstream(), _to_client())
+
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     return app

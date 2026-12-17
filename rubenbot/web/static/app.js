@@ -4297,7 +4297,7 @@ function snowlumaManagerNode() {
         }
       }),
       (() => {
-        const link = h("a", { class: "btn btn-sm", href: "http://127.0.0.1:5099", target: "_blank", rel: "noreferrer" }, "打开 SnowLuma WebUI");
+        const link = h("a", { class: "btn btn-sm", href: "/snowluma/", target: "_blank", rel: "noreferrer" }, "打开 SnowLuma WebUI");
         buttons.webui = link;
         return link;
       })()),
