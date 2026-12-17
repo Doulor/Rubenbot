@@ -467,6 +467,9 @@ def test_recall_note_is_generated_from_available_catalog(store):
     def notes():
         return {n.title: n for n in bot.capability_notes(event)}
 
+    # 主动找人说话必须在能力索引里，否则策划层会判成没法主动发消息（301 群实测）
+    assert '主动私聊' in notes()
+    assert '主动群聊' in notes()
     note = notes()['撤回消息']
     assert note.summary == '我能撤回自己刚在私聊发的消息。'
     assert note.evidence == ('snowluma:delete_msg:docs/gateway-e2e-results.md#D′5–D′7',)

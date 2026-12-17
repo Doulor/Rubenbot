@@ -11,7 +11,8 @@
         "message": {"type": ["string", "object", "array"], "description": "文本、单个消息段或消息段数组"},
         "auto_escape": {"type": "boolean", "description": "是否不解析 CQ 码"}
       },
-      "required": ["user_id", "message"]
+      "required": ["user_id", "message"],
+      "capability_note": {"title": "主动私聊", "summary": "我能主动给某个人发私聊消息，不用等对方先开口。", "detail": "有人托我传话、或我自己想找谁时，用 adapter_call 调 send_private_msg，user_id 是对方 QQ 号；替人传话时带上是谁让传的。"}
     },
     {
       "name": "send_group_msg",
@@ -23,7 +24,8 @@
         "message": {"type": ["string", "object", "array"], "description": "文本、单个消息段或消息段数组"},
         "auto_escape": {"type": "boolean", "description": "是否不解析 CQ 码"}
       },
-      "required": ["group_id", "message"]
+      "required": ["group_id", "message"],
+      "capability_note": {"title": "主动群聊", "summary": "我能主动往某个群里发消息，不用等群里有人叫我。", "detail": "有人托我去别的群传话、或我自己想去哪个群说话时，用 adapter_call 调 send_group_msg，group_id 是群号；替人传话时带上是谁让传的。"}
     },
     {
       "name": "send_group_forward_msg",

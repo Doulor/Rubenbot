@@ -36,7 +36,22 @@ RISK_SAFE = "safe"
 _VALID_RISKS = (RISK_DENIED, RISK_SENSITIVE, RISK_SAFE)
 
 # 只收已有真机验收记录的聊天动作，文案不超出实测范围。目录里新增自述不会自动发布。
+# send_private_msg/send_group_msg 是 bot 每天都在用的出站接口（2026-12-17
+# 日志实测 send_private_msg/send_group_msg 均 200）；没有这两条，策划层
+# 看不见「能主动找人说话」，会自己判成没法主动发消息（301 群实测）。
 _E2E_NOTES = {
+    ('snowluma', 'send_private_msg'): CapabilityNote(
+        '主动私聊', '我能主动给某个人发私聊消息，不用等对方先开口。',
+        '有人托我传话、或我自己想找谁时，用 adapter_call 调 send_private_msg，'
+        'user_id 是对方 QQ 号；替人传话时带上是谁让传的。',
+        evidence=('snowluma:send_private_msg:live-2026-12-17',),
+    ),
+    ('snowluma', 'send_group_msg'): CapabilityNote(
+        '主动群聊', '我能主动往某个群里发消息，不用等群里有人叫我。',
+        '有人托我去别的群传话、或我自己想去哪个群说话时，用 adapter_call '
+        '调 send_group_msg，group_id 是群号；替人传话时带上是谁让传的。',
+        evidence=('snowluma:send_group_msg:live-2026-12-17',),
+    ),
     ('snowluma', 'delete_msg'): CapabilityNote(
         '撤回消息', '我能撤回自己刚在私聊发的消息。',
         '先看对方回复的是哪条；目标不清就问，不猜消息号。不承诺能撤掉别人的消息。',
