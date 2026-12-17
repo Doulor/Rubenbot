@@ -142,3 +142,23 @@ def test_broken_index_is_ignored(tmp_path):
     (root / "index.json").write_text("{ not json", encoding="utf-8")
     store = StickerStore(root)
     assert store.find_by_tags(None) == []
+
+
+def test_disabled_sticker_excluded_and_not_revived_by_recollect(tmp_path):
+    store = make_store(tmp_path)
+    sticker = store.add(png(b"ban-me"), tags=["a"])
+    assert store.set_disabled(sticker.id, True)
+    # 选图默认查不到停用的；WebUI 口径 include_disabled 才看得到
+    assert store.find_by_tags(None) == []
+    assert [s.id for s in store.find_by_tags(None, include_disabled=True)] == [sticker.id]
+    # 同 hash 重新收藏合并进旧条目，停用保持、不复活
+    again = store.add(png(b"ban-me"), tags=["b"])
+    assert again.id == sticker.id and again.disabled is True
+    assert store.find_by_tags(None) == []
+    # 持久化：重开索引仍是停用
+    reopened = StickerStore(tmp_path / "stickers")
+    assert reopened.get(sticker.id).disabled is True
+    # 启用后恢复参选；不存在的 id 返回 False
+    assert reopened.set_disabled(sticker.id, False)
+    assert [s.id for s in reopened.find_by_tags(None)] == [sticker.id]
+    assert reopened.set_disabled("st_missing", True) is False

@@ -5268,8 +5268,30 @@ function stickerLibraryCard(initialLoads = []) {
             }
           },
         }, icon("trash"));
+        const disabled = item.disabled === true;
+        const toggle = h("button", {
+          class: "icon-btn-sm",
+          type: "button",
+          title: disabled ? "启用" : "停用",
+          "aria-label": `${disabled ? "启用" : "停用"}表情 ${item.id}`,
+          "aria-pressed": disabled ? "true" : "false",
+          style: { fontSize: "11px", width: "auto", padding: "0 8px" },
+          onclick: async () => {
+            try {
+              await api.patch(`/api/stickers/${encodeURIComponent(item.id)}`, { disabled: !disabled });
+              toast(disabled ? "表情已启用" : "表情已停用，不会再发送");
+              await load();
+            } catch (err) {
+              if (!(err instanceof Unauthorized)) toast(err.message || "操作失败", "error");
+            }
+          },
+        }, disabled ? "启用" : "停用");
         const image = item.image_url
-          ? h("img", { src: item.image_url, alt: (item.tags || []).join("、") || "表情" })
+          ? h("img", {
+              src: item.image_url,
+              alt: (item.tags || []).join("、") || "表情",
+              style: disabled ? { filter: "grayscale(1)", opacity: "0.45" } : {},
+            })
           : h("div", { class: "sticker-missing" }, "无图片");
         const description = String(item.description || "").trim();
         const emotions = Array.isArray(item.emotions) ? item.emotions.filter(Boolean).slice(0, 3) : [];
@@ -5300,7 +5322,8 @@ function stickerLibraryCard(initialLoads = []) {
             detail.length ? h("div", { class: "sticker-detail", style: { display: "flex", flexDirection: "column", gap: "6px", minWidth: "0" } }, ...detail) : null,
             h("div", { class: "sticker-tile-row", style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" } },
               h("span", { class: "sticker-tags", style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: "0" } },
-                (item.tags || []).join("、") || "未分类"), remove)));
+                (disabled ? "已停用 · " : "") + ((item.tags || []).join("、") || "未分类")),
+              h("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexShrink: "0" } }, toggle, remove))));
       });
       box.replaceChildren(...[isolated, ...tiles].filter(Boolean));
     } catch (err) {

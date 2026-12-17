@@ -694,7 +694,7 @@ class StickerBehavior:
             if best_score < threshold:
                 return None
             picked = store.get(best_id)
-            return picked if picked is not None and _has_local_file(store, picked) else None
+            return picked if picked is not None and not getattr(picked, "disabled", False) and _has_local_file(store, picked) else None
         except Exception as exc:  # noqa: BLE001 - 语义检索失败退回文本选择
             logger.warning("表情描述向量检索失败，降级文本选择：%s", exc)
             return None

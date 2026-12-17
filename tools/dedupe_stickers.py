@@ -63,8 +63,8 @@ def duplicate_groups(stickers: list[Sticker]) -> list[list[Sticker]]:
 
 def dedupe(store: StickerStore, *, dry_run: bool = False) -> Counts:
     """合并同一内容哈希的重复记录；``dry_run`` 只统计不写盘。"""
-    counts = Counts(before=len(store.find_by_tags(None)))
-    for group in duplicate_groups(store.find_by_tags(None)):
+    counts = Counts(before=len(store.find_by_tags(None, include_disabled=True)))
+    for group in duplicate_groups(store.find_by_tags(None, include_disabled=True)):
         counts.groups += 1
         counts.removed += len(group) - 1
         if dry_run:
@@ -77,7 +77,7 @@ def dedupe(store: StickerStore, *, dry_run: bool = False) -> Counts:
             ", ".join(item.id for item in group if item.id != keeper.id),
         )
         store.merge(ids, keep=keeper.id)
-    counts.after = counts.before - counts.removed if dry_run else len(store.find_by_tags(None))
+    counts.after = counts.before - counts.removed if dry_run else len(store.find_by_tags(None, include_disabled=True))
     return counts
 
 

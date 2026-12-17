@@ -220,7 +220,7 @@ async def backfill(
 ) -> Counts:
     """遍历 file 为空的条目依次尝试 URL / get_image；返回计数。"""
     counts = Counts()
-    targets = [item for item in store.find_by_tags(None) if not item.file]
+    targets = [item for item in store.find_by_tags(None, include_disabled=True) if not item.file]
     if limit is not None:
         targets = targets[:limit]
     for sticker in targets:

@@ -145,6 +145,9 @@ class Sticker:
     uses: int = 0
     # sticker = 真表情；photo = 误收的普通图片（照片/截图），永不参选
     kind: str = KIND_STICKER
+    # 机主在 WebUI 停用：不再参与选图发送；重新收藏同 hash 时保持停用，
+    # 不会因为又在群里出现就复活。删除则相反，删了再出现会重新收藏。
+    disabled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +161,7 @@ class Sticker:
             "emotions": list(self.emotions),
             "uses": self.uses,
             "kind": self.kind,
+            "disabled": self.disabled,
         }
 
     @classmethod
@@ -183,6 +187,7 @@ class Sticker:
             emotions=tuple(tag for tag in (_clean_tag(item) for item in raw_emotions) if tag),
             uses=max(0, uses),
             kind=kind,
+            disabled=data.get("disabled") is True,
         )
 
 
@@ -358,16 +363,21 @@ class StickerStore:
         *,
         limit: int | None = None,
         kind: str | None = None,
+        include_disabled: bool = False,
     ) -> list[Sticker]:
         """按标签找表情（命中任意一个即可）。
 
         ``tags`` 为空或 None 表示全量；``kind`` 传 ``"sticker"`` /
         ``"photo"`` 时只返回该种类（选图只传 ``"sticker"``）。
+        停用的表情默认不返回（选图、补描述都走默认），WebUI 列表与
+        维护工具传 ``include_disabled=True`` 才看得到。
         ``limit`` 限制返回条数（按入库顺序）。
         """
         wanted = {_clean_tag(tag) for tag in (tags or []) if _clean_tag(tag)}
         with self._lock:
             items = list(self._stickers.values())
+        if not include_disabled:
+            items = [item for item in items if not item.disabled]
         if kind in STICKER_KINDS:
             items = [item for item in items if item.kind == kind]
         if wanted:
@@ -424,12 +434,14 @@ class StickerStore:
             content_hash = keeper.content_hash
             description = keeper.description
             emotions = keeper.emotions
+            disabled = keeper.disabled
             for item in others:
                 tags = _merge_tags(tags, item.tags)
                 refs = {**item.native_refs, **refs}
                 kind = _merge_kinds(kind, item.kind)
                 uses += item.uses
                 emotions = _merge_tags(emotions, item.emotions)
+                disabled = disabled or item.disabled
                 description = description or item.description
                 if not file and item.file:
                     file = item.file
@@ -437,13 +449,28 @@ class StickerStore:
             merged = replace(
                 keeper, tags=tags, native_refs=refs, kind=kind,
                 uses=uses, file=file, content_hash=content_hash,
-                description=description, emotions=emotions,
+                description=description, emotions=emotions, disabled=disabled,
             )
             self._stickers[merged.id] = merged
             for item in others:
                 self._stickers.pop(item.id, None)
             self._save()
             return merged
+
+    def set_disabled(self, sticker_id: str, disabled: bool) -> bool:
+        """停用/启用一条表情并落盘；不存在返回 False。
+
+        停用只影响选图发送，条目与图片本体都保留；同 hash 重新收藏
+        合并进旧条目时 disabled 原样保留，不会复活。
+        """
+        with self._lock:
+            existing = self._stickers.get(str(sticker_id or "").strip())
+            if existing is None:
+                return False
+            if existing.disabled != bool(disabled):
+                self._stickers[existing.id] = replace(existing, disabled=bool(disabled))
+                self._save()
+            return True
 
     def delete(self, sticker_id: str) -> bool:
         """删除一条表情及其图片本体；不存在时返回 False。"""

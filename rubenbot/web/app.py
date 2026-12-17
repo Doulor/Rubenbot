@@ -1143,7 +1143,7 @@ def create_app(state: WebState):
         store = state.sticker_store()
         with_photos = str(include_photos).lower() in ("1", "true", "yes")
         items = []
-        for sticker in store.find_by_tags(None):
+        for sticker in store.find_by_tags(None, include_disabled=True):
             if not with_photos and sticker.kind != KIND_STICKER:
                 continue
             items.append({
@@ -1153,10 +1153,11 @@ def create_app(state: WebState):
                 "description": sticker.description,
                 "emotions": list(sticker.emotions),
                 "uses": sticker.uses,
+                "disabled": sticker.disabled,
                 "image_url": f"/api/stickers/{sticker.id}/image" if store.path_of(sticker) else None,
                 "created_at": sticker.created_at,
             })
-        photo_count = len(store.find_by_tags(None, kind=KIND_PHOTO))
+        photo_count = len(store.find_by_tags(None, kind=KIND_PHOTO, include_disabled=True))
         return {"ok": True, "items": items, "photo_count": photo_count}
 
     @app.get("/api/stickers/{sticker_id}/image")
@@ -1168,6 +1169,20 @@ def create_app(state: WebState):
         if sticker is None or path is None:
             raise ApiError(404, "表情图片不存在")
         return FileResponse(path)
+
+    @app.patch("/api/stickers/{sticker_id}")
+    async def patch_sticker(sticker_id: str, request: Request):
+        """停用/启用一条表情：``{"disabled": true|false}``。
+
+        停用后不再参与选图发送，条目保留，重新收藏同图也不会复活。
+        """
+        require_session(request)
+        body = await _json_body(request)
+        if not isinstance(body.get("disabled"), bool):
+            raise ApiError(400, "disabled 必须是布尔值")
+        if not state.sticker_store().set_disabled(sticker_id, body["disabled"]):
+            raise ApiError(404, "表情不存在")
+        return {"ok": True, "id": sticker_id, "disabled": body["disabled"]}
 
     @app.delete("/api/stickers/{sticker_id}")
     async def delete_sticker(sticker_id: str, request: Request):
