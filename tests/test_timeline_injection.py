@@ -110,6 +110,30 @@ def test_self_actions_include_raw_bot_words_without_self_event(store):
     assert any("行行行，最喜欢你" in line for line in lines)
 
 
+def test_self_actions_promise_survives_a_night_of_group_banter(store):
+    """2026-12-17 上午复测回放：承诺之后群里碎嘴十几句，换会话再问
+    「你最喜欢谁」，自我动作段必须还带得上昨晚许的诺——只按新旧取
+    前 10 条时承诺原话被挤出段外，bot 回了「排不出个第一来」。"""
+    store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                          sender_id="__bot__", sender_name="Ruben",
+                          text="行行行，最喜欢你", ts=NOW - 8 * 3600)
+    store.add_raw_message(platform="recording", chat_type="private", chat_id="friend",
+                          sender_id="__bot__", sender_name="Ruben",
+                          text="多萝来问也一样，还是你", ts=NOW - 8 * 3600 + 60)
+    for i in range(15):
+        store.add_raw_message(platform="recording", chat_type="group", chat_id="room",
+                              sender_id="__bot__", sender_name="Ruben",
+                              text=f"群里随口第{i}句", ts=NOW - 3600 + i * 60)
+
+    lines = asyncio.run(recent_self_actions(
+        store, private("你最喜欢谁", sender="newcomer", chat_id="newcomer"), now=NOW))
+    assert any("行行行，最喜欢你" in line for line in lines)
+    # 与本轮无关时仍按新旧：最近的群聊碎嘴排在最前。
+    plain = asyncio.run(recent_self_actions(
+        store, private("在吗", sender="newcomer", chat_id="newcomer"), now=NOW))
+    assert "群里随口第14句" in plain[0]
+
+
 def test_recent_timeline_gives_each_place_multiple_lines(store):
     """别处近况每个会话可多条：一问一答的来龙去脉不能只剩最新一条。"""
     for i, text in enumerate(["我是susufufu", "你最喜欢谁", "必须说啊"]):

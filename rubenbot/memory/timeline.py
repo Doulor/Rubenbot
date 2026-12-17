@@ -37,6 +37,10 @@ MAX_SNIPPET_CHARS = 160
 # 不能只剩一两条蒸馏事件。隐私开启时仍由 reviewer(allow) 过滤，见各函数。
 SELF_ACTION_MAX_CHARS = 1000
 SELF_ACTION_MAX_LINES = 10
+# 自我动作候选池：先攒一批再按与本轮消息的相关性排序。只按新旧取
+# 前 10 条时，群里一晚闲聊就能把私聊里许的诺挤出段外（2026-12-17
+# 上午复测实测：承诺原话排在第 21 位，模型只看到群聊碎嘴）。
+SELF_ACTION_POOL = 256
 # 别处近况的默认预算（core_context 对配置值取下限，0 仍表示关）。
 RECENT_TIMELINE_MAX_CHARS = 2600
 # 别处近况每个会话可占的行数：多条才看得出一段对话的来龙去脉，
@@ -350,22 +354,26 @@ async def recent_self_actions(store: MemoryStore, event: MessageEvent, *, hours:
     自我事件之外再并上流水里 bot 的原话（``__bot__``）：有些发言只有
     raw 流水、没有自我事件（或事件摘要被截断），只取事件会漏掉刚说
     的原话。两边同处同文只留一条。
+
+    取舍先按与本轮消息的相关性、再按新旧：被问「你最喜欢谁」时，
+    昨晚私聊里许的诺比凌晨群里随口的碎嘴更该进段。相关性为零时
+    退化为纯新旧序，「刚刚给我发过什么」照旧看最近的交付。
     """
     if hours <= 0 or char_limit <= 0 or limit <= 0:
         return []
     now = time.time() if now is None else now
     since = now - hours * 3600
-    lines: list[str] = []
     seen: list[tuple[tuple[str, str, str], str]] = []
+    pool: list[TimelineEntry] = []
     event_offset = 0
     raw_offset = 0
-    while len(lines) < limit:
+    while len(pool) < SELF_ACTION_POOL:
         page = read_timeline(store, since=since, now=now, person_id=SELF_PERSON_ID,
                              exclude_chat=event, include_self=True, limit=_PAGE, offset=event_offset)
         raw_page = _self_raw_entries(store, event, since=since, now=now,
                                      limit=_PAGE, offset=raw_offset)
         if not page and not raw_page:
-            return lines
+            break
         merged = sorted([*page, *raw_page], key=lambda r: (r.ts, r.id), reverse=True)
         rows = []
         for row in merged:
@@ -379,23 +387,32 @@ async def recent_self_actions(store: MemoryStore, event: MessageEvent, *, hours:
                 continue
             seen.append((place, text))
             rows.append(row)
-        allowed = (await allow(rows) if allow else rows) if rows else []
-        for row in allowed:
-            prefix = row.label(now=now) + ' '
-            line = prefix + _clip(_one_line(row.text), MAX_SNIPPET_CHARS)
-            remaining = char_limit - bool(lines)
-            if len(line) > remaining:
-                if remaining > len(prefix) + 1:
-                    lines.append(line[:remaining - 1] + '…')
-                return lines
-            lines.append(line)
-            char_limit = remaining - len(line)
-            if len(lines) >= limit or not char_limit:
-                return lines
+        # 先过审查再排序：被扣下的不参与相关性竞争，也不占候选池。
+        pool.extend((await allow(rows) if allow else rows) if rows else [])
         if len(page) < _PAGE and len(raw_page) < _PAGE:
-            return lines
+            break
         event_offset += len(page)
         raw_offset += len(raw_page)
+    terms = _query_terms(event.text)
+
+    def relevance(row: TimelineEntry) -> int:
+        text = row.text.lower()
+        return sum(weight for term, weight in terms if term in text)
+
+    pool.sort(key=lambda r: (relevance(r), r.ts, r.id), reverse=True)
+    lines: list[str] = []
+    for row in pool:
+        prefix = row.label(now=now) + ' '
+        line = prefix + _clip(_one_line(row.text), MAX_SNIPPET_CHARS)
+        remaining = char_limit - bool(lines)
+        if len(line) > remaining:
+            if remaining > len(prefix) + 1:
+                lines.append(line[:remaining - 1] + '…')
+            break
+        lines.append(line)
+        char_limit = remaining - len(line)
+        if len(lines) >= limit or not char_limit:
+            break
     return lines
 
 
