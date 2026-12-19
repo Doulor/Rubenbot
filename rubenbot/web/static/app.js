@@ -57,6 +57,106 @@ function icon(name, className = "icon") {
   return svg;
 }
 
+/* ------------------------------------------------------------------ */
+/* 配置项说明：标签旁的 ⓘ，悬停 / 聚焦 / 点按弹出具体含义               */
+/* ------------------------------------------------------------------ */
+
+// 全局只有一个浮层，挂在 body 上用 fixed 定位，避免被卡片的 overflow 裁掉，
+// 也能按视口边缘自动翻转方向。悬停是临时显示，点按是钉住（触屏靠这个）。
+let infoTipEl = null;
+let infoTipAnchor = null;
+let infoTipPinned = false;
+let infoTipTimer = 0;
+
+function hideInfoTip() {
+  clearTimeout(infoTipTimer);
+  if (infoTipEl) infoTipEl.remove();
+  if (infoTipAnchor) infoTipAnchor.setAttribute("aria-expanded", "false");
+  infoTipEl = null;
+  infoTipAnchor = null;
+  infoTipPinned = false;
+}
+
+function showInfoTip(anchor, text, pinned) {
+  if (infoTipAnchor === anchor && infoTipEl) {
+    infoTipPinned = infoTipPinned || pinned;
+    return;
+  }
+  hideInfoTip();
+  const tip = h("div", { class: "info-tooltip", role: "tooltip" }, text);
+  document.body.append(tip);
+  const rect = anchor.getBoundingClientRect();
+  const width = Math.min(300, window.innerWidth - 24);
+  tip.style.width = `${width}px`;
+  const tipRect = tip.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - width / 2;
+  left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
+  // 上方放得下就放上方，放不下翻到下方
+  const above = rect.top - tipRect.height - 8;
+  tip.style.left = `${left}px`;
+  tip.style.top = `${above >= 8 ? above : rect.bottom + 8}px`;
+  tip.classList.add("show");
+  anchor.setAttribute("aria-expanded", "true");
+  infoTipEl = tip;
+  infoTipAnchor = anchor;
+  infoTipPinned = pinned;
+}
+
+/** 标签旁的 ⓘ 按钮；text 为空时不渲染，调用方不用先判空。 */
+function infoTip(text, label) {
+  if (!text) return null;
+  const btn = h(
+    "button",
+    {
+      type: "button",
+      class: "info-tip",
+      "aria-label": `${label || "此项"}的说明`,
+      "aria-expanded": "false",
+      title: "",
+      onmouseenter: () => {
+        clearTimeout(infoTipTimer);
+        infoTipTimer = setTimeout(() => showInfoTip(btn, text, false), 120);
+      },
+      onmouseleave: () => {
+        clearTimeout(infoTipTimer);
+        if (!infoTipPinned) hideInfoTip();
+      },
+      onfocus: () => showInfoTip(btn, text, false),
+      onblur: () => {
+        if (!infoTipPinned) hideInfoTip();
+      },
+      onclick: (event) => {
+        // 按钮可能嵌在 <label> 里，点它不该顺带聚焦到输入框
+        event.preventDefault();
+        event.stopPropagation();
+        if (infoTipAnchor === btn && infoTipPinned) hideInfoTip();
+        else showInfoTip(btn, text, true);
+      },
+    },
+    icon("about")
+  );
+  return btn;
+}
+
+/** 字段标签 + ⓘ 说明，配置表单统一走这里。 */
+function fieldLabel(label, tip) {
+  return h("span", { class: "field-label-row" },
+    h("span", { class: "field-label" }, label),
+    infoTip(tip, label));
+}
+
+// 点别处 / 按 Esc / 滚动 / 缩放时收起钉住的说明
+document.addEventListener("click", (event) => {
+  if (infoTipPinned && !(event.target instanceof Element && event.target.closest(".info-tip"))) {
+    hideInfoTip();
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideInfoTip();
+});
+window.addEventListener("scroll", () => hideInfoTip(), { capture: true, passive: true });
+window.addEventListener("resize", () => hideInfoTip());
+
 function pad(n) {
   return String(n).padStart(2, "0");
 }
@@ -3028,7 +3128,20 @@ function pluginConfigForm(title, path, data, header = null, options = {}) {
     const key = String(spec?.key || "").trim();
     if (!Object.hasOwn(draft, key)) continue;
     const kind = String(spec.type || "string").trim().toLowerCase();
-    const label = spec.description || key;
+    // label 是短标签，description / help 是 ⓘ 里的具体说明；老插件只写了
+    // description 时仍拿它当标签，不重复显示两遍。
+    const label = spec.label || spec.description || key;
+    const tipParts = [spec.help || (spec.label ? spec.description : "")].filter(Boolean);
+    if (spec.default !== undefined && spec.default !== "" && !(Array.isArray(spec.default) && !spec.default.length)) {
+      tipParts.push(`默认值：${Array.isArray(spec.default) ? spec.default.join("、") : spec.default}。`);
+    }
+    if (spec.min !== undefined || spec.max !== undefined) {
+      tipParts.push(`可填范围：${spec.min ?? "不限"} ~ ${spec.max ?? "不限"}。`);
+    }
+    for (const option of spec.options || []) {
+      if (option && option.description) tipParts.push(`${option.label ?? option.value}：${option.description}`);
+    }
+    const tip = tipParts.join("\n");
     const change = value => { draft[key] = value; };
     let control;
     if (kind === "bool" || kind === "boolean") {
@@ -3045,7 +3158,7 @@ function pluginConfigForm(title, path, data, header = null, options = {}) {
       control = textField(draft[key], change);
     }
     control.setAttribute("aria-label", label);
-    fields.append(h("div", { class: "field" }, h("span", { class: "field-label" }, label), control));
+    fields.append(h("div", { class: "field" }, fieldLabel(label, tip), control));
   }
   const save = h("button", { type: "submit", class: "btn btn-primary" }, icon("check"), "保存配置");
   // 插件声明 on_config_change 时能热生效；没声明就如实提示需要重启。
@@ -3910,8 +4023,8 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
       provider.name = name;
       syncSavedKey(); identityChanged();
     }
-    const field = (label, control) => h("label", { class: "settings-field" },
-      h("span", { class: "field-label" }, label), control);
+    const field = (label, control, tip) => h("label", { class: "settings-field" },
+      fieldLabel(label, tip), control);
     pickerPanel.replaceChildren(
       h("div", { class: "model-picker-head" },
         h("strong", {}, "从上游选择模型"),
@@ -4054,11 +4167,13 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
     return h("article", { class: "model-pool-item model-provider-card", dataset: { provider: provider.name } },
       header,
       h("details", { class: "model-connection", open: !s.saved }, h("summary", {}, "编辑连接"),
-        h("div", { class: "settings-fields" }, field("提供商名称", nameInput),
+        h("div", { class: "settings-fields" }, field("提供商名称", nameInput, "给这个连接起的名字，模块选模型时按「名称 · 模型」区分。改名会自动更新已选它的模块；不能和别的提供商重名。"),
           field("接口地址", h("input", { class: "input mono", type: "url", value: provider.base_url,
             placeholder: "https://api.example.com/v1", oninput: event => {
               provider.base_url = event.target.value.trim(); syncSavedKey(); identityChanged();
-            } })), h("div", { class: "settings-field" }, field("API Key", keyInput), clearKey)),
+            } }), "OpenAI 兼容接口的根地址，通常以 /v1 结尾。bot 会往它下面拼 /chat/completions 等路径。改了地址要重新保存后才能测试连通性。"),
+          h("div", { class: "settings-field" }, field("API Key", keyInput,
+            "这个提供商的密钥。留空保存是保留原值、不会清掉；要清掉用下面的「清除密钥」。上游不需要密钥时可以一直空着。"), clearKey)),
         btn("删除提供商", () => {
           if (!canRemove(provider.name)) return;
           providers.splice(providers.indexOf(provider), 1); states.delete(provider); renderProviders(); renderRoles();
@@ -4102,7 +4217,8 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
           h("div", { class: "model-module-title" },
             h("strong", { class: "field-label" }, label),
             h("span", { class: "field-hint" }, role)),
-          strategy,
+          h("span", { class: "field-label-row" }, strategy,
+            infoTip("这个模块每次调用从哪个模型开始：故障转移按顺序用第一个，失败才换下一个；轮询每次轮换起点，分摊用量；随机每次抽一个。跟随默认策略就是用「调用参数」里的默认调用策略。", `${label}调用策略`)),
           labels.has(role) ? null : action(`删除自定义模块 ${role}`, "trash", () => {
             roles.delete(role); delete pools[role]; delete strategies[role]; renderRoles();
           })),
@@ -4234,12 +4350,14 @@ function settingsField(def, draft) {
   } else {
     control = textField(value, set, { placeholder: def.placeholder, mono: def.mono });
   }
+  // 说明收进标签旁的 ⓘ（field_tips.js 按 path 给具体文案），不再铺在控件下面占地方；
+  // 没有专门文案时退回定义里的 hint，保证每个选项都有说明可看。
+  const tip = (typeof FIELD_TIPS !== "undefined" && FIELD_TIPS[def.path]) || def.hint || "";
   return h(
     "div",
     { class: `settings-field ${def.wide ? "wide" : ""}` },
-    h("span", { class: "field-label" }, def.label),
+    fieldLabel(def.label, tip),
     control,
-    def.hint ? h("span", { class: "field-hint" }, def.hint) : null,
     def.restart ? h("span", { class: "restart-note" }, icon("warning"), "重启后生效") : null
   );
 }
@@ -4401,7 +4519,8 @@ function adaptersEditor(draft, secrets) {
           h("div", { class: "row-sub" }, def.sub)),
         badge,
         h("div", { class: "adapter-toggle" },
-          h("span", { class: "field-hint" }, "启用"), toggle)),
+          fieldLabel("启用", `打开后 bot 才会通过 ${def.title} 收发消息；关掉则完全不用这个通道。启停和连接参数都要保存并重启 bot 后才生效。`),
+          toggle)),
       fields,
       def.name === "snowluma" ? snowlumaManagerNode() : null);
   });
@@ -4428,10 +4547,10 @@ function adaptersEditor(draft, secrets) {
 function mcpServerEditor(draft) {
   const rows = h("div", { class: "group-list" });
   const servers = draft.mcp.servers;
-  const field = (label, input) => h("label", { class: "settings-field" }, h("span", { class: "field-label" }, label), input);
+  const field = (label, input, tip) => h("label", { class: "settings-field" }, fieldLabel(label, tip), input);
   function serverRow(row) {
     const params = h("div", { class: "settings-fields" });
-    const connectionField = (key, label, example, structured = false) => {
+    const connectionField = (key, label, example, structured = false, tip = "") => {
       const current = row[key];
       const input = h("input", {
         type: "text", class: "input mono", autocomplete: "off", placeholder: example,
@@ -4443,27 +4562,34 @@ function mcpServerEditor(draft) {
           try { row[key] = JSON.parse(target.value); } catch { row[key] = target.value; }
         },
       });
-      return field(label, input);
+      return field(label, input, tip);
     };
     function renderParams() {
       params.replaceChildren(...(row.transport === "http" ? [
-        connectionField("url", "服务地址", "https://host/mcp"),
-        connectionField("headers", "请求头 · JSON 对象", '{"Authorization":"Bearer ${MCP_TOKEN}"}', true),
+        connectionField("url", "服务地址", "https://host/mcp", false,
+          "远程 MCP 服务的 HTTP 地址。bot 会连过去拿它的工具列表，模型调用工具时也走这个地址。只填你信任的服务。"),
+        connectionField("headers", "请求头 · JSON 对象", '{"Authorization":"Bearer ${MCP_TOKEN}"}', true,
+          "连远程服务时附带的请求头，写成 JSON 对象，常用来放鉴权。值里写 ${变量名} 会从 bot 的环境变量里取，密钥不用明文写进配置。留空保留原值，填 {} 清空。"),
       ] : [
-        connectionField("command", "命令", "/path/to/server"),
-        connectionField("args", "启动参数 · JSON 数组", '["--mode","stdio"]', true),
-        connectionField("env", "环境变量 · JSON 对象", '{"TOKEN":"${MCP_TOKEN}"}', true),
+        connectionField("command", "命令", "/path/to/server", false,
+          "在本机启动这个 MCP 服务的可执行文件路径。bot 以自己的身份运行它，等于给这个程序本机权限，只填你信任的命令。"),
+        connectionField("args", "启动参数 · JSON 数组", '["--mode","stdio"]', true,
+          "启动命令时跟在后面的参数，写成 JSON 数组，每个参数一项。不需要参数就留空或填 []。"),
+        connectionField("env", "环境变量 · JSON 对象", '{"TOKEN":"${MCP_TOKEN}"}', true,
+          "启动这个服务时注入的环境变量，写成 JSON 对象，常用来传它需要的密钥。值里写 ${变量名} 会从 bot 的环境变量里取。留空保留原值，填 {} 清空。"),
       ]));
     }
     renderParams();
     return h("div", { class: "group-item" },
       h("div", { class: "group-item-head" },
-        field("名称", textField(row.name, value => { row.name = value; }, { placeholder: "例如 local-docs", mono: true })),
+        field("名称", textField(row.name, value => { row.name = value; }, { placeholder: "例如 local-docs", mono: true }),
+          "给这个服务器起的名字，只用英文、数字、短横线与下划线，不能含双下划线、不能以下划线结尾。它的工具会以 mcp__名称__工具 的形式给模型用，改名等于换了一套工具名。"),
         field("传输", selectField(row.transport, ["stdio", "http"].map(value => ({ value, label: value })), value => {
           for (const key of ["command", "args", "env", "url", "headers"]) delete row[key];
           row.transport = value; renderParams();
-        })),
-        field("启用", switchField(row.enabled, on => { row.enabled = on; }, { label: "启用此服务器" })),
+        }), "stdio 是在本机启动一个程序、用标准输入输出通信；http 是连远程服务地址。切换传输会清掉另一边的连接参数，需要重填。"),
+        field("启用", switchField(row.enabled, on => { row.enabled = on; }, { label: "启用此服务器" }),
+          "关掉后 bot 不连接这个服务器，它的工具也不会给模型用；配置保留，随时可以再打开。改动重启 bot 后生效。"),
         h("button", { type: "button", class: "icon-btn-sm danger", "aria-label": "移除此服务器", onclick: () => {
           servers.splice(servers.indexOf(row), 1); render();
         } }, icon("trash"))), params);
@@ -4560,6 +4686,9 @@ function pluginEditor(draft, discovered = []) {
         h(
           "div",
           { class: "row-side" },
+          infoTip([plugin.description,
+            "打开并保存后立即加载这个插件，无需重启；关掉则停用。启用即代表信任它声明的权限，权限明细在插件详情页。"].filter(Boolean).join("\n"),
+            `启用插件 ${plugin.name}`),
           switchField(enabled.includes(plugin.name), (value) => {
             setEnabled(value ? enabled.concat(plugin.name) : enabled.filter((name) => name !== plugin.name));
             status.textContent = value ? "保存后启用" : "保存后停用";

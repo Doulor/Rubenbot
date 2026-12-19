@@ -974,6 +974,65 @@ button {
   color: var(--muted);
 }
 
+/* 配置项标签 + ⓘ 说明：说明收进悬停浮层，不占表单空间 */
+.field-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.info-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+  transition: color .15s ease, background .15s ease;
+}
+
+.info-tip .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.info-tip:hover,
+.info-tip:focus-visible,
+.info-tip[aria-expanded="true"] {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.info-tooltip {
+  position: fixed;
+  z-index: 300;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-highest);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-line;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity .14s ease, transform .14s ease;
+}
+
+.info-tooltip.show {
+  opacity: 1;
+  transform: none;
+}
+
 .input,
 .select,
 .textarea {
