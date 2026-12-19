@@ -133,15 +133,15 @@ def test_resolve_target_skips_at_all():
 
 
 def test_make_gif_frames_size_and_transparency():
-    gif = plugin.make_petpet_gif(avatar_bytes(), frame_ms=70)
+    gif = plugin.make_petpet_gif(avatar_bytes(), frame_ms=20)
     assert gif[:6] in (b"GIF89a", b"GIF87a")
     assert len(gif) < 1024 * 1024
     with Image.open(io.BytesIO(gif)) as img:
-        assert img.size == (240, 240)
-        assert img.n_frames == 8
+        assert img.size == (256, 256)
+        assert img.n_frames == 10
         assert img.info.get("loop") == 0
-        assert img.info.get("duration") == 70
-        # 角落透明（头像是圆形裁切、手没覆盖到角落）
+        assert img.info.get("duration") == 20
+        # 角落透明（经典 petpet 头像不铺满画布、手也没覆盖到角落）
         frame = img.convert("RGBA")
         assert frame.getpixel((2, 2))[3] == 0
 

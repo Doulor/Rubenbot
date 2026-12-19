@@ -7,8 +7,9 @@
 - 头像只从 QQ 公开头像接口取（SnowLuma 通道 + 数字 QQ 号），
   其他平台拿不到头像时回一句人话，不报错刷屏。
 
-GIF 是程序化绘制的：头像圆形裁切后被一只卡通手从上方反复按压、
-压扁再弹回，8 帧循环、透明背景。不引用任何外部素材。
+GIF 用经典 petpet 效果：10 帧手势（img/pet0~9.gif，来自开源
+pet-pet-gif，MIT 许可，见 img/LICENSE-pet-pet-gif.txt）配原版挤压
+参数，头像被手压扁再弹回，透明背景循环。
 Pillow 是核心依赖；万一运行环境缺了，插件照常加载、命令回一句提示，
 不会让 bot 起不来。
 
@@ -36,27 +37,23 @@ from rubenbot.adapters.base import Segment
 from rubenbot.identity import avatar_url
 
 try:
-    from PIL import Image, ImageDraw
+    from PIL import Image
 except ImportError:  # pragma: no cover - 核心依赖正常都在，缺了只降级
     Image = None  # type: ignore[assignment]
-    ImageDraw = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_COOLDOWN_SECONDS = 5.0
-DEFAULT_FRAME_MS = 70
+DEFAULT_FRAME_MS = 20
 
 # 头像下载：超时与大小上限，qlogo 的 640 头像一般几十 KB
 DOWNLOAD_TIMEOUT = 10.0
 MAX_AVATAR_BYTES = 2 * 1024 * 1024
 
-CANVAS_SIZE = 240
-FRAME_COUNT = 8
-# 超采样倍数：手是程序化绘制的，放大画再缩小边缘才平滑
-_SUPERSAMPLE = 4
-
-_SKIN = (255, 217, 179, 255)
-_OUTLINE = (138, 90, 51, 255)
+CANVAS_SIZE = 256
+FRAME_COUNT = 10
+_HAND_DIR = Path(__file__).resolve().parent / "img"
+_hand_cache: list | None = None
 
 _QQ_NUMBER = re.compile(r"\d{5,12}")
 
@@ -80,7 +77,7 @@ class PetpetConfig:
                 else DEFAULT_COOLDOWN_SECONDS
             ),
             frame_ms=(
-                min(500, max(30, int(frame_ms)))
+                min(500, max(10, int(frame_ms)))
                 if isinstance(frame_ms, (int, float)) and not isinstance(frame_ms, bool)
                 else DEFAULT_FRAME_MS
             ),
@@ -133,61 +130,30 @@ def resolve_target(event: Any, args: str = "", bot_id: str = "") -> str:
 # ----------------------------------------------------------------------
 
 
-def _capsule(draw, p1, p2, width, fill, outline=None, outline_extra=0):
-    """带圆头的粗线段（手指/手臂的基本形状）；outline 时先画一圈更粗的描边。"""
-    if outline is not None:
-        _capsule(draw, p1, p2, width + outline_extra * 2, outline)
-    draw.line([p1, p2], fill=fill, width=width)
-    radius = width / 2
-    for x, y in (p1, p2):
-        draw.ellipse([x - radius, y - radius, x + radius, y + radius], fill=fill)
-
-
-def _draw_hand(dy: float):
-    """画一只从上方伸下来的卡通手（正面，手指朝下按压）。
-
-    坐标按 240 画布设计、整体缩放 0.84 并右移，超采样后缩回目标尺寸。
-    ``dy`` 是按压时的下移量（240 坐标系）。
-    """
-    ss = _SUPERSAMPLE
-    img = Image.new("RGBA", (CANVAS_SIZE * ss, CANVAS_SIZE * ss), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-
-    def p(x: float, y: float):
-        return ((30 + x * 0.84) * ss, (-4 + (y + dy) * 0.84) * ss)
-
-    ow = 3 * ss  # 描边半宽
-    # 前臂从画面上方伸进来
-    _capsule(draw, p(148, -30), p(146, 40), 44 * ss, _SKIN, _OUTLINE, ow)
-    # 拇指在左侧斜伸
-    _capsule(draw, p(104, 66), p(74, 104), 20 * ss, _SKIN, _OUTLINE, ow)
-    # 手掌
-    draw.rounded_rectangle(
-        [*p(92, 34), *p(202, 112)], radius=28 * ss, fill=_SKIN, outline=_OUTLINE, width=3 * ss
-    )
-    # 四根手指朝下，长度不一（中指最长）
-    for fx, fy in ((108, 130), (134, 140), (160, 138), (184, 124)):
-        _capsule(draw, p(fx, 86), p(fx, fy), 19 * ss, _SKIN, _OUTLINE, ow)
-    return img.resize((CANVAS_SIZE, CANVAS_SIZE), Image.LANCZOS)
+def _hand_frames() -> list:
+    """经典 petpet 的 10 帧手势图（112×112），加载一次缓存。"""
+    global _hand_cache
+    if _hand_cache is None:
+        frames = []
+        for i in range(FRAME_COUNT):
+            with Image.open(_HAND_DIR / f"pet{i}.gif") as opened:
+                frames.append(opened.convert("RGBA"))
+        _hand_cache = frames
+    return _hand_cache
 
 
 def _prepare_avatar(avatar_bytes: bytes):
-    """把头像字节变成圆形裁切的 RGBA 图；不是图片时抛 ValueError。"""
+    """把头像字节变成正方形 RGBA 图；不是图片时抛 ValueError。"""
     try:
         with Image.open(io.BytesIO(avatar_bytes)) as opened:
             opened.load()
             avatar = opened.convert("RGBA")
     except Exception as exc:  # noqa: BLE001 - 坏数据统一成 ValueError
         raise ValueError("头像不是可识别的图片") from exc
-    # 中心裁成正方形，再圆形裁切（像一颗头）
     side = min(avatar.size)
     left = (avatar.width - side) // 2
     top = (avatar.height - side) // 2
-    avatar = avatar.crop((left, top, left + side, top + side)).resize((344, 344), Image.LANCZOS)
-    mask = Image.new("L", (344, 344), 0)
-    ImageDraw.Draw(mask).ellipse([0, 0, 344, 344], fill=255)
-    avatar.putalpha(mask)
-    return avatar
+    return avatar.crop((left, top, left + side, top + side))
 
 
 def _to_palette_frame(frame):
@@ -201,21 +167,33 @@ def _to_palette_frame(frame):
 
 
 def make_petpet_gif(avatar_bytes: bytes, frame_ms: int = DEFAULT_FRAME_MS) -> bytes:
-    """头像字节 -> petpet 摸头 GIF 字节（8 帧循环、240×240、透明背景）。"""
+    """头像字节 -> 经典 petpet 摸头 GIF（10 帧、256×256、透明背景）。
+
+    挤压参数与原版 pet-pet-gif 一致：squeeze 三角波 0→5→0，
+    头像宽 0.8→0.9、高 0.8→0.55（相对画布），手帧整幅盖在上面。
+    """
     if Image is None:
         raise RuntimeError("缺少 Pillow")
     avatar = _prepare_avatar(avatar_bytes)
+    hands = _hand_frames()
     frames = []
     for i in range(FRAME_COUNT):
-        # 按压曲线：余弦缓动，首尾相接循环不跳帧
-        press = (1 - math.cos(2 * math.pi * i / FRAME_COUNT)) / 2
+        squeeze = i if i < FRAME_COUNT / 2 else FRAME_COUNT - i
+        width = 0.8 + squeeze * 0.02
+        height = 0.8 - squeeze * 0.05
+        offset_x = (1 - width) * 0.5 + 0.1
+        offset_y = (1 - height) - 0.08
         canvas = Image.new("RGBA", (CANVAS_SIZE, CANVAS_SIZE), (0, 0, 0, 0))
-        # 头像被压扁（变矮变宽），底边锚定不动
-        width = int(172 * (1 + 0.10 * press))
-        height = int(172 * (1 - 0.22 * press))
-        head = avatar.resize((width, height), Image.LANCZOS)
-        canvas.alpha_composite(head, (118 - width // 2, 236 - height))
-        canvas.alpha_composite(_draw_hand(-4 + 20 * press), (0, 0))
+        head = avatar.resize(
+            (round(width * CANVAS_SIZE), round(height * CANVAS_SIZE)), Image.LANCZOS
+        )
+        canvas.paste(
+            head,
+            (round(offset_x * CANVAS_SIZE), round(offset_y * CANVAS_SIZE)),
+            mask=head,
+        )
+        hand = hands[i].resize((CANVAS_SIZE, CANVAS_SIZE), Image.LANCZOS)
+        canvas.paste(hand, mask=hand)
         frames.append(_to_palette_frame(canvas))
     out = io.BytesIO()
     frames[0].save(
@@ -223,7 +201,7 @@ def make_petpet_gif(avatar_bytes: bytes, frame_ms: int = DEFAULT_FRAME_MS) -> by
         format="GIF",
         save_all=True,
         append_images=frames[1:],
-        duration=max(30, int(frame_ms)),
+        duration=max(10, int(frame_ms)),
         loop=0,
         transparency=255,
         disposal=2,

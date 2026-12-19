@@ -34,12 +34,12 @@
       "type": "number"
     },
     {
-      "default": 70,
-      "description": "GIF 每帧停留多久，8 帧循环一轮。调小摸得更快更急，调大动作更慢更温柔；填太小会被夹到 30、太大夹到 500。",
+      "default": 20,
+      "description": "GIF 每帧停留多久，经典 petpet 是 10 帧、每帧 20 毫秒。调大动作更慢更温柔，调小摸得更快；填太小会被夹到 10、太大夹到 500。",
       "key": "frame_ms",
       "label": "帧间隔（毫秒）",
       "max": 500,
-      "min": 30,
+      "min": 10,
       "step": 10,
       "type": "number"
     }
