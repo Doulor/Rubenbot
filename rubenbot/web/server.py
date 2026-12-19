@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
 
@@ -15,6 +16,28 @@ from .auth import BindSecurityError, check_bind_security
 from .state import WebState
 
 logger = logging.getLogger(__name__)
+
+# uvicorn 关机时等现有连接收尾的上限。默认 None 是无限等：只要有一个
+# 处理中的长请求（SnowLuma WebUI 代理、隧道里的长连接等），SIGTERM 后
+# 进程就一直不退出，部署脚本停旧进程那步会超时判失败（2026-12-19 实测
+# 90 秒不退、只能强杀）。5 秒足够正常请求收尾，到点强制断开。
+GRACEFUL_SHUTDOWN_SECONDS = 5
+
+
+def embedded_server(uvicorn_module, uv_config):
+    """与 bot 同进程的 uvicorn 服务器：信号归 bot 主程序管，不截 SIGTERM。
+
+    uvicorn 默认在 serve() 期间把 SIGTERM/SIGINT 换成自己的 handle_exit，
+    只停 WebUI、bot 本体收不到停机通知；再叠加无限等连接，进程就挂死。
+    嵌入时关掉它的信号捕获，由 ``__main__`` 统一收到信号后有序停机。
+    """
+
+    class _EmbeddedServer(uvicorn_module.Server):
+        @contextlib.contextmanager
+        def capture_signals(self):
+            yield
+
+    return _EmbeddedServer(uv_config)
 
 
 @dataclass
@@ -30,7 +53,7 @@ class WebUIServer:
         server = self.server
         server.should_exit = True  # type: ignore[attr-defined]
         try:
-            await asyncio.wait_for(self.task, timeout=5)
+            await asyncio.wait_for(self.task, timeout=GRACEFUL_SHUTDOWN_SECONDS + 2)
         except (asyncio.TimeoutError, asyncio.CancelledError):
             self.task.cancel()
         except Exception as exc:  # noqa: BLE001
@@ -62,8 +85,9 @@ async def start_webui(state: WebState) -> WebUIServer:
         log_level="warning",
         access_log=False,
         lifespan="off",
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
     )
-    server = uvicorn.Server(uv_config)
+    server = embedded_server(uvicorn, uv_config)
     task = asyncio.create_task(server.serve(), name="rubenbot-webui")
     # 等 server 真正开始监听（或启动失败），避免调用方以为成功了
     for _ in range(200):
@@ -95,6 +119,7 @@ async def run_webui_standalone(state: WebState) -> None:
         port=int(state.config.webui.port),
         log_level="info",
         access_log=False,
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_SECONDS,
     )
     await uvicorn.Server(config).serve()
 

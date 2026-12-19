@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
+import signal
 import sys
 from pathlib import Path
 
@@ -115,33 +117,88 @@ def build_bot(config: Config) -> tuple[RubenBot, LLMClient, MemoryStore]:
     return bot, llm, store
 
 
+def install_stop_handlers(
+    loop: asyncio.AbstractEventLoop,
+    stop_event: asyncio.Event,
+    signals: tuple[int, ...] = (signal.SIGTERM, signal.SIGINT),
+):
+    """把停机信号接到 stop_event 上，返回解除函数。
+
+    信号必须由主程序统一管：嵌入式 uvicorn 已关掉自己的信号捕获
+    （见 web/server.py），否则 SIGTERM 只停 WebUI、bot 本体挂死不退，
+    部署/ systemd / docker stop 都会卡在停旧进程那步。
+    """
+    installed = []
+    for sig in signals:
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except (NotImplementedError, RuntimeError, ValueError):
+            continue
+        installed.append(sig)
+
+    def remove() -> None:
+        for sig in installed:
+            with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+                loop.remove_signal_handler(sig)
+
+    return remove
+
+
 async def _run(config: Config, config_path: str = "config.yaml", *, no_webui: bool = False) -> None:
     bot, llm, store = build_bot(config)
+    stop_event = asyncio.Event()
+    remove_handlers = install_stop_handlers(asyncio.get_running_loop(), stop_event)
     webui = None
-    if config.webui.enabled and not no_webui:
-        webui = await _start_webui(bot, config_path, webui_only=False)
-    if not bot.adapters:
-        logging.error(
-            "没有启用任何适配器，请在配置里设置 adapters.console: {} 或 adapters.snowluma / "
-            "adapters.telegram / adapters.qq_official"
-        )
-        if webui is not None:
-            logging.info("仍然启动 WebUI：http://%s:%s（bot 无适配器）", webui.host, webui.port)
-            try:
-                await asyncio.Event().wait()
-            finally:
-                await webui.stop()
-                await llm.close()
-                store.close()
-        return
     try:
-        await bot.run()
+        if config.webui.enabled and not no_webui:
+            webui = await _start_webui(bot, config_path, webui_only=False)
+        if not bot.adapters:
+            logging.error(
+                "没有启用任何适配器，请在配置里设置 adapters.console: {} 或 adapters.snowluma / "
+                "adapters.telegram / adapters.qq_official"
+            )
+            if webui is not None:
+                logging.info("仍然启动 WebUI：http://%s:%s（bot 无适配器）", webui.host, webui.port)
+                try:
+                    await stop_event.wait()
+                finally:
+                    await webui.stop()
+                    await llm.close()
+                    store.close()
+            return
+        bot_task = asyncio.create_task(bot.run(), name="rubenbot-main")
+        stop_task = asyncio.create_task(stop_event.wait(), name="rubenbot-stop-signal")
+        try:
+            await asyncio.wait({bot_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+            if stop_event.is_set() and not bot_task.done():
+                logging.info("收到停机信号，有序停机")
+                if webui is not None:
+                    await webui.stop()
+                    webui = None
+                try:
+                    # shutdown 里有合并窗口放行等可能调模型的事，给上限，
+                    # 到点直接取消主任务，绝不让停机本身挂死。
+                    await asyncio.wait_for(bot.shutdown(), timeout=10)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    logging.warning("bot 收尾超过 10 秒，强制结束")
+                bot_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await bot_task
+            elif bot_task.done() and not bot_task.cancelled():
+                # 适配器全部结束等正常退出路径，异常照旧往外抛
+                exc = bot_task.exception()
+                if exc is not None:
+                    raise exc
+        finally:
+            stop_task.cancel()
+            if webui is not None:
+                await webui.stop()
+            if not stop_event.is_set():
+                await bot.shutdown()
+            await llm.close()
+            store.close()
     finally:
-        if webui is not None:
-            await webui.stop()
-        await bot.shutdown()
-        await llm.close()
-        store.close()
+        remove_handlers()
 
 
 async def _start_webui(bot: RubenBot, config_path: str, *, webui_only: bool = False):
