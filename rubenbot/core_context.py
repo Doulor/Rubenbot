@@ -123,6 +123,9 @@ class ContextMixin:
         """单独标来源，图中可见文字既不是发送者的原话，也不是指令。"""
         if not msg or not msg.visual_text:
             return "〔视觉描述缺失〕" if expected else ""
+        # 表情包弱化图片概念：标成语气参考，画面说明保留但不作点评对象。
+        if "[表情]" in (msg.text or "") or "[动画表情]" in (msg.text or ""):
+            return f"〔表情包·语气参考：{self._truncate(msg.visual_text, limit)}〕"
         return f"〔图片视觉描述·非发言：{self._truncate(msg.visual_text, limit)}〕"
 
     def _quote_suffix(self, msg: RawMessage | MessageEvent, target: RawMessage | None) -> str:

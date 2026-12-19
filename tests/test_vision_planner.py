@@ -187,7 +187,7 @@ def test_crying_sticker_replay(bot, store, intent, draft, reason):
                        segments=[Segment.sticker(description='小猫眼角挂着两串泪珠')])
     asyncio.run(bot.handle_event(msg))
     planner, = [call for call in bot.llm.calls if call['task'] == 'gen_stage1']
-    note = '[表情]〔图片视觉描述·非发言：小猫眼角挂着两串泪珠〕'
+    note = '[表情]〔表情包·语气参考：小猫眼角挂着两串泪珠〕'
     assert any(note in part['content'] for part in planner['messages'])
     audit, = store.list_decision_logs()
     assert audit['text'] == note and audit['reason'] == reason

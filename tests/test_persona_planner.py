@@ -118,7 +118,8 @@ def test_multi_file_load_and_fallback(tmp_path):
     assert not legacy.multi_file
     assert legacy.text == "# SOUL\n\n旧人格正文。\n"
     assert legacy.file_text("behavior") == ""
-    assert legacy.system_prompt() == "# SOUL\n\n旧人格正文。\n"
+    assert legacy.system_prompt().startswith("# SOUL\n\n旧人格正文。\n")
+    assert "表情包是语气" in legacy.system_prompt()
 
 
 def test_persona_dir_for_defaults_next_to_soul(tmp_path):
@@ -150,7 +151,9 @@ def test_missing_part_tolerated(tmp_path):
     assert persona.multi_file
     assert persona.file_text("behavior") == ""
     # 少了行为风格也不炸，只是策划步更短
-    assert persona.system_prompt(stage="planner").strip() == PARTS["persona"].strip()
+    planner = persona.system_prompt(stage="planner")
+    assert planner.startswith(PARTS["persona"].strip())
+    assert "表情包是语气" in planner
 
 
 def test_conditional_injection(tmp_path):

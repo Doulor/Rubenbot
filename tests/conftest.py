@@ -39,14 +39,15 @@ class ScriptedLLM:
                 return queue.pop(0)
             return json.dumps({"category": "真问题", "reason": "默认"}, ensure_ascii=False)
         self.calls.append(call)
-        queue = self.responses.get(role)
+        # reply 角色没单独排队时沿回退链用 chat 队列，与生产 ROLE_FALLBACKS 一致
+        queue = self.responses.get(role) or (self.responses.get("chat") if role == "reply" else None)
         if queue:
             return queue.pop(0)
         return self.default
 
     @property
     def chat_messages(self) -> list[list[dict[str, str]]]:
-        return [c["messages"] for c in self.calls if c["role"] == "chat"]
+        return [c["messages"] for c in self.calls if c["role"] in ("chat", "reply")]
 
 
 class RecordingAdapter(BaseAdapter):

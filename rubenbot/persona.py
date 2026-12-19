@@ -93,6 +93,17 @@ def load_persona_parts(directory: str | Path) -> dict[str, str]:
     return parts
 
 
+# 框架常驻说明：表情包是语气载体，弱化其图片概念。
+# 内容信息保留（画面说明照常注入），但接话的落点是情绪与上下文。
+STICKER_TONE_GUIDANCE = (
+    "表情包是语气，不是图片。别人发表情包，传达的是情绪和态度——"
+    "无聊、委屈、得意、撒娇、接梗，画面里的猫、人物、文字只是载体。"
+    "接话时接情绪和上下文，像真人那样顺着聊、回个表情或干脆不回；"
+    "画面元素只在它本身就是话题时才提。"
+    "上下文里表情包后面的画面说明是帮你感受语气的参考，不是等你点评的内容。"
+)
+
+
 @dataclass
 class Persona:
     """已加载的人格。
@@ -182,7 +193,7 @@ class Persona:
                 section = render_examples_section(examples)
                 parts = (section, prompt) if self.examples_position == "before" else (prompt, section)
                 prompt = "\n\n".join(parts)
-        return prompt + "\n"
+        return prompt + "\n\n" + STICKER_TONE_GUIDANCE + "\n"
 
 
 # ----------------------------------------------------------------------
