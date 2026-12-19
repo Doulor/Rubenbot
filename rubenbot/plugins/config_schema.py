@@ -13,6 +13,7 @@
       "default": 60,
       "description": "两次点歌之间的冷却秒数",
       "label": "冷却（秒）",           # 可选；表单标签，缺省用 description
+      "help": "冷却期内再点歌会被拒绝；填 0 表示不冷却",  # 可选；标签旁 ⓘ 的具体说明，缺省用 description
       "min": 0, "max": 86400,        # 数字范围；字符串 / 列表用 min_length / max_length
       "step": 1,
       "options": ["manual", {"value": "auto", "label": "自动"}],
