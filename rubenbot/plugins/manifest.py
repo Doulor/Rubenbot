@@ -137,11 +137,16 @@ class Manifest:
 
 
 def version_key(value: str) -> tuple[int, ...]:
-    """把版本号转成可比较的数字元组；后半段无法解析的部分忽略。"""
+    """把版本号转成可比较的数字元组；后半段无法解析的部分忽略。
+
+    预发布后缀贴在数字段上时取数字部分：``0.1.0b1`` 按 ``0.1.0`` 算，
+    否则 ``(0, 1) < (0, 1, 0)`` 会把要求 ``>= 0.1.0`` 的插件全拒掉。
+    """
     numbers: list[int] = []
     for part in re.split(r"[.+-]", str(value or "").strip()):
-        if part.isdigit():
-            numbers.append(int(part))
+        match = re.match(r"\d+", part)
+        if match:
+            numbers.append(int(match.group()))
         else:
             break
     return tuple(numbers)
