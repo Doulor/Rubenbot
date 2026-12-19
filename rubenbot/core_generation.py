@@ -198,7 +198,7 @@ class GenerationMixin:
                 reason="computer_task_failed",
             )
         try:
-            reply = await self.llm.complete(messages, role="chat", task=task)
+            reply = await self.llm.complete(messages, role="reply", task=task)
         except Exception as exc:  # noqa: BLE001 - LLM 失败不能带死循环
             logger.warning("生成回复失败：%s", request_result_code(exc))
             return ""
@@ -262,9 +262,9 @@ class GenerationMixin:
             if not tools:
                 if operation:
                     return silent("computer_task_failed", completed=False)
-                return await self.llm.complete(working, role="chat", task=task)
+                return await self.llm.complete(working, role="reply", task=task)
             required = operation and (index == 0 or (deliver_file and not file_sent))
-            message = await self._call_with_tools(working, tools, role="chat", task=task,
+            message = await self._call_with_tools(working, tools, role="reply", task=task,
                                                   tool_choice='required' if required else 'auto')
             tool_calls = message.get("tool_calls") or []
             if operation:
@@ -357,9 +357,9 @@ class GenerationMixin:
             return silent()
         tools = self._generation_tools(event, operation)
         if not tools:
-            return await self.llm.complete(working, role="chat", task=task)
+            return await self.llm.complete(working, role="reply", task=task)
         message = await self._call_with_tools(
-            working, tools, role="chat", task=task, tool_choice="none"
+            working, tools, role="reply", task=task, tool_choice="none"
         )
         return message.get("content") or ""
 

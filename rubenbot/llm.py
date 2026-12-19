@@ -473,11 +473,11 @@ class LLMClient:
         task_name = (task or role or "chat").strip() or "chat"
         temperature_value = (
             self.config.chat_temperature
-            if role == "chat" and temperature is None and self.config.chat_temperature is not None
+            if role in ("chat", "reply") and temperature is None and self.config.chat_temperature is not None
             else self.config.temperature if temperature is None else temperature
         )
         payload: dict[str, Any] = {"messages": messages, "temperature": temperature_value}
-        if role == "chat" and self.config.chat_frequency_penalty:
+        if role in ("chat", "reply") and self.config.chat_frequency_penalty:
             payload["frequency_penalty"] = self.config.chat_frequency_penalty
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens

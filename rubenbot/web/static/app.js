@@ -3892,7 +3892,7 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
   llm.role_pools = pools;
   llm.model_strategies = strategies;
   const labels = new Map(Object.entries({
-    chat: "对话", vision: "看图", fast: "快速任务", summary: "滚动摘要",
+    chat: "对话（默认池）", reply: "核心回复", vision: "看图", fast: "快速任务", summary: "滚动摘要",
     extract: "记忆抽取", consolidate: "记忆归纳", gate: "分寸审查", distill: "画像提炼",
     reply_gate: "回复门分类",
   }));

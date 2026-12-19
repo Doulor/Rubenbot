@@ -53,6 +53,9 @@ DEFAULT_CHAT_MODEL = "gpt-4o-mini"
 # 未知角色（插件/新代码自定义的 task）同样回退 chat，不报错。
 ROLE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "chat": (),
+    # 核心回复：真正回复人的那一次生成（含工具轮次）单独成角色，
+    # 按次计费的贵模型只配给它；没配就跟随 chat，后台调用不碰它。
+    "reply": ("chat",),
     "extract": ("chat",),
     "consolidate": ("chat",),
     "fast": ("chat",),

@@ -52,6 +52,7 @@ DEFAULT_TASK_CALL_LIMITS: dict[str, int] = {
     "sticker_select": 300,
     "conversation_state": 300,
     "chat": 300,
+    "reply": 300,
     "rolling_summary": 200,
     "group_profile": 150,
     "consolidate": 150,
