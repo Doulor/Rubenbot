@@ -1,0 +1,47 @@
+{
+  "id": "petpet",
+  "name": "摸头",
+  "version": "1.0.0",
+  "description": "「/摸头 @某人」把对方 QQ 头像做成 petpet 摸头 GIF 发回会话；没 @ 人摸自己，@ 多人只摸第一个",
+  "author": "RubenBot",
+  "category": "互动",
+  "icon": "🫳",
+  "min_core_version": "0.1.0",
+  "repository": "https://github.com/Doulor/Rubenbot/tree/main/plugins/petpet",
+  "permissions": [
+    "read_messages",
+    "send_messages",
+    "network"
+  ],
+  "hooks": [
+    "command",
+    "on_stop",
+    "on_config_change"
+  ],
+  "triggers": [
+    "「/摸头 @某人」摸被 @ 的人（@ 多人只摸第一个）",
+    "「/摸头」没 @ 人时摸发送者自己；「/摸头 QQ号」也可以"
+  ],
+  "config_schema": [
+    {
+      "default": 5,
+      "description": "同一个人（按平台+会话+发送者算）两次摸头之间的最小间隔，防刷屏；冷却中再发只回一句提示、不下载头像。填 0 表示不限制、连发多少次都摸。",
+      "key": "cooldown_seconds",
+      "label": "单人冷却（秒）",
+      "max": 86400,
+      "min": 0,
+      "step": 1,
+      "type": "number"
+    },
+    {
+      "default": 70,
+      "description": "GIF 每帧停留多久，8 帧循环一轮。调小摸得更快更急，调大动作更慢更温柔；填太小会被夹到 30、太大夹到 500。",
+      "key": "frame_ms",
+      "label": "帧间隔（毫秒）",
+      "max": 500,
+      "min": 30,
+      "step": 10,
+      "type": "number"
+    }
+  ]
+}
