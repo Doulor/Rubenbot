@@ -2153,6 +2153,7 @@ def create_app(state: WebState):
         if sign is not None and sign.auth_required:
             authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
         if not authed:
+            logger.warning("SnowLuma WebUI WS 反代拒绝：会话无效")
             await websocket.close(code=4401)
             return
         try:
@@ -2249,6 +2250,7 @@ def create_app(state: WebState):
         if sign is not None and sign.auth_required:
             authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
         if not authed:
+            logger.warning("SnowLuma VNC WS 反代拒绝：会话无效")
             await websocket.close(code=4401)
             return
         try:
@@ -2262,7 +2264,8 @@ def create_app(state: WebState):
         offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
         try:
             upstream = await ws_connect(target, max_size=None, subprotocols=offered or None)
-        except Exception:  # noqa: BLE001 - 本体未运行就关连接
+        except Exception as exc:  # noqa: BLE001 - 本体未运行就关连接
+            logger.warning("SnowLuma VNC WS 反代上游连接失败 %s：%s", target, exc)
             await websocket.close(code=4502)
             return
         await websocket.accept(subprotocol=getattr(upstream, "subprotocol", None))
