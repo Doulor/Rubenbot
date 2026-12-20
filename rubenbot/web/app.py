@@ -2164,7 +2164,8 @@ def create_app(state: WebState):
         if websocket.url.query:
             target += "?" + websocket.url.query
         try:
-            upstream = await ws_connect(target, max_size=None)
+            # 上游是本机 SnowLuma，绝不能走进程环境里的 HTTP_PROXY
+            upstream = await ws_connect(target, max_size=None, proxy=None)
         except Exception:  # noqa: BLE001 - 本体未运行就关连接
             await websocket.close(code=4502)
             return
@@ -2263,7 +2264,7 @@ def create_app(state: WebState):
         # noVNC 的 websockify 要协商 binary/base64 子协议，两边原样透传
         offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
         try:
-            upstream = await ws_connect(target, max_size=None, subprotocols=offered or None)
+            upstream = await ws_connect(target, max_size=None, proxy=None, subprotocols=offered or None)
         except Exception as exc:  # noqa: BLE001 - 本体未运行就关连接
             logger.warning("SnowLuma VNC WS 反代上游连接失败 %s：%s", target, exc)
             await websocket.close(code=4502)
