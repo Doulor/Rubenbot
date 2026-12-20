@@ -85,3 +85,18 @@ def test_strip_asset_segment():
     assert strip_asset_segment("_v3") == ""
     assert strip_asset_segment("api/status") == "api/status"
     assert strip_asset_segment("assets/router.js") == "assets/router.js"
+
+
+def test_websocket_proxy_handlers_annotate_websocket():
+    # websocket 参数没标 WebSocket 类型时 FastAPI 当查询参数校验，
+    # 握手直接 403、handler 永远进不去（VNC 连不上服务器的真因）。
+    import inspect
+
+    from fastapi import WebSocket
+
+    from rubenbot.web import app as web_app
+
+    source = inspect.getsource(web_app)
+    assert "async def snowluma_webui_ws(websocket: WebSocket" in source
+    assert "async def snowluma_vnc_ws(websocket: WebSocket" in source
+    assert WebSocket is not None

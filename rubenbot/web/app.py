@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -2079,6 +2079,129 @@ def create_app(state: WebState):
         strip_asset_segment,
     )
 
+
+    @app.websocket(_SL_PREFIX + "/{path:path}")
+    async def snowluma_webui_ws(websocket: WebSocket, path: str):
+        from fastapi import WebSocketDisconnect
+
+        sign = signer()
+        authed = True
+        if sign is not None and sign.auth_required:
+            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
+        if not authed:
+            logger.warning("SnowLuma WebUI WS 反代拒绝：会话无效")
+            await websocket.close(code=4401)
+            return
+        try:
+            from websockets.asyncio.client import connect as ws_connect
+        except ImportError:  # pragma: no cover - 旧版 websockets
+            from websockets.client import connect as ws_connect  # type: ignore
+        target = _SL_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
+        if websocket.url.query:
+            target += "?" + websocket.url.query
+        try:
+            # 上游是本机 SnowLuma，绝不能走进程环境里的 HTTP_PROXY
+            upstream = await ws_connect(target, max_size=None, proxy=None)
+        except Exception:  # noqa: BLE001 - 本体未运行就关连接
+            await websocket.close(code=4502)
+            return
+        await websocket.accept()
+
+        async def _to_upstream():
+            try:
+                while True:
+                    msg = await websocket.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    if msg.get("bytes") is not None:
+                        await upstream.send(msg["bytes"])
+                    elif msg.get("text") is not None:
+                        await upstream.send(msg["text"])
+            except WebSocketDisconnect:
+                pass
+            finally:
+                await upstream.close()
+
+        async def _to_client():
+            try:
+                async for msg in upstream:
+                    if isinstance(msg, bytes):
+                        await websocket.send_bytes(msg)
+                    else:
+                        await websocket.send_text(msg)
+            except Exception:  # noqa: BLE001 - 上游断开即关客户端
+                pass
+            finally:
+                try:
+                    await websocket.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        await asyncio.gather(_to_upstream(), _to_client())
+
+
+    # SnowLuma noVNC 同域反代（容器桌面，QQ 扫码登录界面）
+    @app.websocket(_SL_VNC_PREFIX + "/{path:path}")
+    async def snowluma_vnc_ws(websocket: WebSocket, path: str):
+        from fastapi import WebSocketDisconnect
+
+        sign = signer()
+        authed = True
+        if sign is not None and sign.auth_required:
+            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
+        if not authed:
+            logger.warning("SnowLuma VNC WS 反代拒绝：会话无效")
+            await websocket.close(code=4401)
+            return
+        try:
+            from websockets.asyncio.client import connect as ws_connect
+        except ImportError:  # pragma: no cover - 旧版 websockets
+            from websockets.client import connect as ws_connect  # type: ignore
+        target = _SL_VNC_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
+        if websocket.url.query:
+            target += "?" + websocket.url.query
+        # noVNC 的 websockify 要协商 binary/base64 子协议，两边原样透传
+        offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+        try:
+            upstream = await ws_connect(target, max_size=None, proxy=None, subprotocols=offered or None)
+        except Exception as exc:  # noqa: BLE001 - 本体未运行就关连接
+            logger.warning("SnowLuma VNC WS 反代上游连接失败 %s：%s", target, exc)
+            await websocket.close(code=4502)
+            return
+        await websocket.accept(subprotocol=getattr(upstream, "subprotocol", None))
+
+        async def _to_upstream():
+            try:
+                while True:
+                    msg = await websocket.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    if msg.get("bytes") is not None:
+                        await upstream.send(msg["bytes"])
+                    elif msg.get("text") is not None:
+                        await upstream.send(msg["text"])
+            except WebSocketDisconnect:
+                pass
+            finally:
+                await upstream.close()
+
+        async def _to_client():
+            try:
+                async for msg in upstream:
+                    if isinstance(msg, bytes):
+                        await websocket.send_bytes(msg)
+                    else:
+                        await websocket.send_text(msg)
+            except Exception:  # noqa: BLE001 - 上游断开即关客户端
+                pass
+            finally:
+                try:
+                    await websocket.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        await asyncio.gather(_to_upstream(), _to_client())
+
     @app.api_route(
         _SL_PREFIX + "/{path:path}",
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
@@ -2144,67 +2267,7 @@ def create_app(state: WebState):
             response.headers.append("set-cookie", cookie_value)
         return response
 
-    @app.websocket(_SL_PREFIX + "/{path:path}")
-    async def snowluma_webui_ws(websocket, path: str):
-        from fastapi import WebSocketDisconnect
 
-        sign = signer()
-        authed = True
-        if sign is not None and sign.auth_required:
-            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
-        if not authed:
-            logger.warning("SnowLuma WebUI WS 反代拒绝：会话无效")
-            await websocket.close(code=4401)
-            return
-        try:
-            from websockets.asyncio.client import connect as ws_connect
-        except ImportError:  # pragma: no cover - 旧版 websockets
-            from websockets.client import connect as ws_connect  # type: ignore
-        target = _SL_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
-        if websocket.url.query:
-            target += "?" + websocket.url.query
-        try:
-            # 上游是本机 SnowLuma，绝不能走进程环境里的 HTTP_PROXY
-            upstream = await ws_connect(target, max_size=None, proxy=None)
-        except Exception:  # noqa: BLE001 - 本体未运行就关连接
-            await websocket.close(code=4502)
-            return
-        await websocket.accept()
-
-        async def _to_upstream():
-            try:
-                while True:
-                    msg = await websocket.receive()
-                    if msg.get("type") == "websocket.disconnect":
-                        break
-                    if msg.get("bytes") is not None:
-                        await upstream.send(msg["bytes"])
-                    elif msg.get("text") is not None:
-                        await upstream.send(msg["text"])
-            except WebSocketDisconnect:
-                pass
-            finally:
-                await upstream.close()
-
-        async def _to_client():
-            try:
-                async for msg in upstream:
-                    if isinstance(msg, bytes):
-                        await websocket.send_bytes(msg)
-                    else:
-                        await websocket.send_text(msg)
-            except Exception:  # noqa: BLE001 - 上游断开即关客户端
-                pass
-            finally:
-                try:
-                    await websocket.close()
-                except Exception:  # noqa: BLE001
-                    pass
-
-        await asyncio.gather(_to_upstream(), _to_client())
-
-
-    # SnowLuma noVNC 同域反代（容器桌面，QQ 扫码登录界面）
     @app.api_route(
         _SL_VNC_PREFIX + "/{path:path}",
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
@@ -2242,66 +2305,6 @@ def create_app(state: WebState):
         out_headers["Cache-Control"] = "no-store"
         return Response(content=upstream.content, status_code=upstream.status_code, headers=out_headers)
 
-    @app.websocket(_SL_VNC_PREFIX + "/{path:path}")
-    async def snowluma_vnc_ws(websocket, path: str):
-        from fastapi import WebSocketDisconnect
-
-        sign = signer()
-        authed = True
-        if sign is not None and sign.auth_required:
-            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
-        if not authed:
-            logger.warning("SnowLuma VNC WS 反代拒绝：会话无效")
-            await websocket.close(code=4401)
-            return
-        try:
-            from websockets.asyncio.client import connect as ws_connect
-        except ImportError:  # pragma: no cover - 旧版 websockets
-            from websockets.client import connect as ws_connect  # type: ignore
-        target = _SL_VNC_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
-        if websocket.url.query:
-            target += "?" + websocket.url.query
-        # noVNC 的 websockify 要协商 binary/base64 子协议，两边原样透传
-        offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
-        try:
-            upstream = await ws_connect(target, max_size=None, proxy=None, subprotocols=offered or None)
-        except Exception as exc:  # noqa: BLE001 - 本体未运行就关连接
-            logger.warning("SnowLuma VNC WS 反代上游连接失败 %s：%s", target, exc)
-            await websocket.close(code=4502)
-            return
-        await websocket.accept(subprotocol=getattr(upstream, "subprotocol", None))
-
-        async def _to_upstream():
-            try:
-                while True:
-                    msg = await websocket.receive()
-                    if msg.get("type") == "websocket.disconnect":
-                        break
-                    if msg.get("bytes") is not None:
-                        await upstream.send(msg["bytes"])
-                    elif msg.get("text") is not None:
-                        await upstream.send(msg["text"])
-            except WebSocketDisconnect:
-                pass
-            finally:
-                await upstream.close()
-
-        async def _to_client():
-            try:
-                async for msg in upstream:
-                    if isinstance(msg, bytes):
-                        await websocket.send_bytes(msg)
-                    else:
-                        await websocket.send_text(msg)
-            except Exception:  # noqa: BLE001 - 上游断开即关客户端
-                pass
-            finally:
-                try:
-                    await websocket.close()
-                except Exception:  # noqa: BLE001
-                    pass
-
-        await asyncio.gather(_to_upstream(), _to_client())
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
