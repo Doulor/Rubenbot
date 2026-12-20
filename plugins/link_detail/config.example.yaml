@@ -4,6 +4,7 @@ max_links: 3  # 单条消息的链接上限
 send_video: true  # 发送视频（只发直链，不下载）
 send_video_max_minutes: 10  # 发送视频的时长上限（分钟），0 不限
 send_video_max_mb: 100  # 发送视频的体积上限（MB），0 不限
+transcode_large_video: true  # 大视频用 ffmpeg 转码压缩后发送
 enable_bilibili: true  # B站
 enable_douyin: true  # 抖音
 enable_xiaohongshu: true  # 小红书

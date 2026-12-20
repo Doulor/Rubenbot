@@ -3,7 +3,10 @@
 import asyncio
 import base64
 import logging
+import shutil
+import tempfile
 import time
+from pathlib import Path
 from collections import OrderedDict
 from functools import partial
 
@@ -27,6 +30,7 @@ class LinkDetail:
         self.recent = OrderedDict()
         self.pending = {}
         self.slots = asyncio.Semaphore(6)
+        self._transcode_slot = asyncio.Semaphore(1)
         try:
             self._douyin = DouyinSession(self.ctx.fetch, cookie_path_for(self.ctx.config))
         except Exception:
@@ -127,18 +131,68 @@ class LinkDetail:
         if not callable(call):
             return False
         limit_mb = int(self.options.get('send_video_max_mb') or 0)
+        payload = video
         if limit_mb > 0:
             size = await self._video_size(video)
             if size and size > limit_mb * 1024 * 1024:
-                logger.info('%s 视频体积 %.0fMB 超过上限 %dMB，只发卡片', key, size / 1048576, limit_mb)
-                return False
+                payload = await self._transcode(video, detail, limit_mb, key, size)
+                if not payload:
+                    return False
         try:
             await call('send_group_msg', {'group_id': target,
-                                          'message': [{'type': 'video', 'data': {'file': video}}]})
+                                          'message': [{'type': 'video', 'data': {'file': payload}}]})
         except Exception as exc:
             logger.warning('%s 视频单独发送未送达：%s %s', key, type(exc).__name__, str(exc)[:200])
             return False
         return True
+
+    @staticmethod
+    def _transcode_bitrate_kbps(duration_seconds, limit_mb):
+        """按时长算压到上限 92% 以内的视频码率（kbps），音频预留 128k。"""
+        total = limit_mb * 1024 * 1024 * 0.92 * 8 / max(1, duration_seconds) / 1000
+        return max(300, int(total) - 128)
+
+    async def _transcode(self, video, detail, limit_mb, key, size=0):
+        """大视频下载转码压到上限以内，返回 base64:// 内联来源；失败返回空串。
+
+        ffmpeg 直接读直链（走进程环境代理与 NO_PROXY），输出临时文件，
+        读完即删。转码串行跑，避免几条大视频同时吃满 CPU。
+        """
+        if not self.options.get('transcode_large_video', True):
+            logger.info('%s 视频超过上限 %dMB 且转码未开，只发卡片', key, limit_mb)
+            return ''
+        ffmpeg = shutil.which('ffmpeg')
+        duration = int(detail.duration_seconds or 0)
+        if not ffmpeg or duration <= 0 or not video.startswith(('http://', 'https://')):
+            logger.info('%s 视频超过上限 %dMB 且无法转码（ffmpeg=%s 时长=%s），只发卡片',
+                        key, limit_mb, bool(ffmpeg), duration)
+            return ''
+        kbps = self._transcode_bitrate_kbps(duration, limit_mb)
+        async with self._transcode_slot:
+            started = time.monotonic()
+            with tempfile.TemporaryDirectory(prefix='link-detail-') as tmp:
+                out = Path(tmp) / 'video.mp4'
+                proc = await asyncio.create_subprocess_exec(
+                    ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', video,
+                    '-vf', "scale='min(1280,iw)':-2,fps=30",
+                    '-c:v', 'libx264', '-preset', 'veryfast',
+                    '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps * 2}k',
+                    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(out),
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                try:
+                    _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
+                except TimeoutError:
+                    proc.kill()
+                    logger.warning('%s 视频转码超时，只发卡片', key)
+                    return ''
+                if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+                    logger.warning('%s 视频转码失败 rc=%s：%s', key, proc.returncode,
+                                   err.decode('utf-8', 'ignore')[-200:])
+                    return ''
+                out_size = out.stat().st_size
+                logger.info('%s 视频转码完成 %.0fMB→%.0fMB 码率 %dkbps 耗时 %.0fs',
+                            key, size / 1048576, out_size / 1048576, kbps, time.monotonic() - started)
+                return 'base64://' + base64.b64encode(out.read_bytes()).decode('ascii')
 
     async def _video_size(self, video):
         """HEAD 查直链体积；查不到返回 0（照常尝试发送）。"""

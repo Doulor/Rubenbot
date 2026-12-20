@@ -66,6 +66,13 @@
       "description": "发送前查直链体积，超过上限只发封面和文字（QQ 对大视频会直接拒收）；0 表示不限体积。查不到体积时照常尝试发送。"
     },
     {
+      "key": "transcode_large_video",
+      "type": "bool",
+      "default": true,
+      "label": "大视频转码压缩后发送",
+      "description": "视频体积超过上限时，用本机 ffmpeg 下载转码压到上限以内再发（需要系统装有 ffmpeg）；关掉则大视频只发封面和文字。转码要多等几分钟。"
+    },
+    {
       "key": "enable_bilibili",
       "type": "bool",
       "default": true,

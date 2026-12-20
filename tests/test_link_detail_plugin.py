@@ -345,3 +345,12 @@ def test_forward_failure_falls_back_to_plain_reply(setup):
     asyncio.run(s.bot.handle_event(message(BILI, group='123456')))
     assert len(s.adapter.sent) == 1 and '实录' in s.adapter.texts[0]
     assert not s.forwards
+
+
+def test_transcode_bitrate_fits_limit():
+    from plugins.link_detail.plugin import LinkDetail
+    # 410 秒压到 100MB 以内：码率应让总大小（含音频）落在上限内
+    kbps = LinkDetail._transcode_bitrate_kbps(410, 100)
+    total_mb = (kbps + 128) * 1000 * 410 / 8 / 1048576
+    assert total_mb <= 100
+    assert kbps >= 300
