@@ -4443,7 +4443,7 @@ function snowlumaManagerNode() {
         buttons.webui = link;
         return link;
       })(),
-      h("a", { class: "btn btn-sm", href: "/snowluma-vnc/vnc.html?autoconnect=true&resize=scale", target: "_blank", rel: "noreferrer" }, "打开 VNC 登录 QQ")),
+      h("a", { class: "btn btn-sm", href: "/snowluma-vnc/vnc.html?autoconnect=true&resize=scale&path=snowluma-vnc/websockify", target: "_blank", rel: "noreferrer" }, "打开 VNC 登录 QQ")),
     logBox);
   refresh();
   return node;
