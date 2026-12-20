@@ -126,13 +126,27 @@ class LinkDetail:
         call = getattr(adapter, 'call_action', None)
         if not callable(call):
             return False
+        limit_mb = int(self.options.get('send_video_max_mb') or 0)
+        if limit_mb > 0:
+            size = await self._video_size(video)
+            if size and size > limit_mb * 1024 * 1024:
+                logger.info('%s 视频体积 %.0fMB 超过上限 %dMB，只发卡片', key, size / 1048576, limit_mb)
+                return False
         try:
             await call('send_group_msg', {'group_id': target,
                                           'message': [{'type': 'video', 'data': {'file': video}}]})
         except Exception as exc:
-            logger.warning('%s 视频单独发送未送达：%s', key, type(exc).__name__)
+            logger.warning('%s 视频单独发送未送达：%s %s', key, type(exc).__name__, str(exc)[:200])
             return False
         return True
+
+    async def _video_size(self, video):
+        """HEAD 查直链体积；查不到返回 0（照常尝试发送）。"""
+        try:
+            resp = await self.ctx.fetch(video, method='HEAD', timeout=10)
+            return int(resp.headers.get('content-length') or 0)
+        except Exception:
+            return 0
 
     async def deliver(self, adapter, event, key, link):
         token = (event.platform, event.chat_id, link.normalized)

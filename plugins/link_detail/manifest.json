@@ -57,6 +57,15 @@
       "description": "超过上限的视频只发封面和文字；0 表示不限时长。"
     },
     {
+      "key": "send_video_max_mb",
+      "type": "int",
+      "default": 100,
+      "min": 0,
+      "max": 1024,
+      "label": "发送视频的体积上限（MB）",
+      "description": "发送前查直链体积，超过上限只发封面和文字（QQ 对大视频会直接拒收）；0 表示不限体积。查不到体积时照常尝试发送。"
+    },
+    {
       "key": "enable_bilibili",
       "type": "bool",
       "default": true,
