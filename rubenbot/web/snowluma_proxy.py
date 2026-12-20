@@ -39,6 +39,10 @@ ASSET_PREFIX = f"{PREFIX}/{ASSET_SEGMENT}"
 # Docker Compose 部署时 SnowLuma 在另一个容器里，用环境变量指过去
 # （如 http://snowluma:5099）；裸机部署默认本机 5099。
 UPSTREAM = os.environ.get("RUBENBOT_SNOWLUMA_WEBUI", "http://127.0.0.1:5099").rstrip("/")
+# noVNC（容器桌面，QQ 扫码登录界面）同域反代：noVNC 全是相对路径，
+# WebSocket 也按页面路径拼 websockify，剥前缀直转即可，不用改写。
+VNC_PREFIX = "/snowluma-vnc"
+VNC_UPSTREAM = os.environ.get("RUBENBOT_SNOWLUMA_VNC", "http://127.0.0.1:6081").rstrip("/")
 
 _INTERCEPTOR = """<script>
 (function () {

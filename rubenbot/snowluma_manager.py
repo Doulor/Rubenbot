@@ -4,7 +4,7 @@ SnowLuma 本体需要 QQ 客户端会话，裸发行包（win/linux tarball）�
 仍要宿主机装 QQ 并登录；上游维护的 Docker 镜像 ``motricseven7/snowluma``
 自带 Linux QQ + VNC + WebUI，是唯一能一键装完的路径。因此托管走 Docker：
 bot 核心负责拉镜像、建容器、启停与看日志，容器名固定 ``rubenbot-snowluma``，
-端口只绑 127.0.0.1（WebUI 5099 / OneBot HTTP 3000 / WS 3001），
+端口只绑 127.0.0.1（WebUI 5099 / OneBot HTTP 3000 / WS 3001 / noVNC 6081），
 数据卷落在 ``data/snowluma/`` 下，删容器不丢登录态。
 
 许可：SnowLuma 是源码可见非商业许可（非 OSI 开源），安装前必须由用户
@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 IMAGE = "motricseven7/snowluma:latest"
 CONTAINER = "rubenbot-snowluma"
-PORTS = {"webui": 5099, "http": 3000, "ws": 3001}
+PORTS = {"webui": 5099, "http": 3000, "ws": 3001, "vnc": 6081}
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -123,7 +123,7 @@ class SnowLumaManager:
         )
 
     def install(self, *, accept_eula: bool) -> dict[str, Any]:
-        """拉镜像并建容器（不自动启动登录，启动后去 WebUI 扫码/登录 QQ）。"""
+        """拉镜像并建容器（不自动启动登录，启动后去 VNC 扫码登录 QQ）。"""
         if not accept_eula:
             raise ValueError("安装前需确认接受 SnowLuma 的 EULA 与非商业许可")
         current = self.status()
@@ -153,6 +153,7 @@ class SnowLumaManager:
                 "-p", f"127.0.0.1:{PORTS['webui']}:5099",
                 "-p", f"127.0.0.1:{PORTS['http']}:3000",
                 "-p", f"127.0.0.1:{PORTS['ws']}:3001",
+                "-p", f"127.0.0.1:{PORTS['vnc']}:6081",
                 "-v", f"{base / 'data'}:/app/data",
                 "-v", f"{base / 'config'}:/app/.config",
                 "-v", f"{base / 'local'}:/app/.local/share",
@@ -162,7 +163,7 @@ class SnowLumaManager:
         )
         if create.returncode != 0:
             raise RuntimeError(f"创建容器失败：{(create.stderr or create.stdout).strip()[-500:]}")
-        return {**self.status(), "message": "安装完成，点启动后打开 SnowLuma WebUI 登录 QQ"}
+        return {**self.status(), "message": "安装完成，点启动后打开 VNC 登录 QQ，再到 SnowLuma WebUI 配 OneBot"}
 
     def start(self) -> dict[str, Any]:
         current = self.status()
@@ -173,7 +174,7 @@ class SnowLumaManager:
         proc = self._run(["start", CONTAINER], timeout=120)
         if proc.returncode != 0:
             raise RuntimeError(f"启动失败：{(proc.stderr or proc.stdout).strip()[-500:]}")
-        return {**self.status(), "message": "已启动，打开 SnowLuma WebUI 登录 QQ"}
+        return {**self.status(), "message": "已启动，打开 VNC 登录 QQ，再到 SnowLuma WebUI 配 OneBot"}
 
     def stop(self) -> dict[str, Any]:
         current = self.status()

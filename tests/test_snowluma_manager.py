@@ -109,3 +109,11 @@ def test_no_docker_status(tmp_path):
     status = mgr.status()
     assert status["docker_available"] is False
     assert status["installed"] is False
+
+
+def test_install_maps_vnc_port(tmp_path):
+    fake = FakeDocker()
+    result = manager(tmp_path, fake).install(accept_eula=True)
+    assert result["ports"]["vnc"] == 6081
+    create = next(c for c in fake.calls if c[1] == "create")
+    assert "127.0.0.1:6081:6081" in create

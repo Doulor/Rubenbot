@@ -2069,6 +2069,8 @@ def create_app(state: WebState):
 
     from .snowluma_proxy import PREFIX as _SL_PREFIX
     from .snowluma_proxy import UPSTREAM as _SL_UPSTREAM
+    from .snowluma_proxy import VNC_PREFIX as _SL_VNC_PREFIX
+    from .snowluma_proxy import VNC_UPSTREAM as _SL_VNC_UPSTREAM
     from .snowluma_proxy import (
         rewrite_html,
         rewrite_js,
@@ -2166,6 +2168,104 @@ def create_app(state: WebState):
             await websocket.close(code=4502)
             return
         await websocket.accept()
+
+        async def _to_upstream():
+            try:
+                while True:
+                    msg = await websocket.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        break
+                    if msg.get("bytes") is not None:
+                        await upstream.send(msg["bytes"])
+                    elif msg.get("text") is not None:
+                        await upstream.send(msg["text"])
+            except WebSocketDisconnect:
+                pass
+            finally:
+                await upstream.close()
+
+        async def _to_client():
+            try:
+                async for msg in upstream:
+                    if isinstance(msg, bytes):
+                        await websocket.send_bytes(msg)
+                    else:
+                        await websocket.send_text(msg)
+            except Exception:  # noqa: BLE001 - 上游断开即关客户端
+                pass
+            finally:
+                try:
+                    await websocket.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        await asyncio.gather(_to_upstream(), _to_client())
+
+
+    # SnowLuma noVNC 同域反代（容器桌面，QQ 扫码登录界面）
+    @app.api_route(
+        _SL_VNC_PREFIX + "/{path:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+        include_in_schema=False,
+    )
+    async def snowluma_vnc_proxy(request: Request, path: str):
+        if not current_session(request):
+            return RedirectResponse("/", status_code=302)
+        import httpx
+        from fastapi.responses import Response
+
+        headers = {
+            k: v
+            for k, v in request.headers.items()
+            if k.lower() not in ("host", "content-length", "connection", "cookie")
+        }
+        url = f"{_SL_VNC_UPSTREAM}/{path}"
+        if request.url.query:
+            url += "?" + request.url.query
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=False) as client:
+                upstream = await client.request(
+                    request.method, url, headers=headers, content=await request.body()
+                )
+        except httpx.HTTPError:
+            return JSONResponse(
+                {"ok": False, "error": "SnowLuma VNC 未响应（本体未运行或端口 6081 不通）"},
+                status_code=502,
+            )
+        out_headers = {
+            k: v
+            for k, v in upstream.headers.multi_items()
+            if k.lower() not in ("content-length", "content-encoding", "transfer-encoding", "connection")
+        }
+        out_headers["Cache-Control"] = "no-store"
+        return Response(content=upstream.content, status_code=upstream.status_code, headers=out_headers)
+
+    @app.websocket(_SL_VNC_PREFIX + "/{path:path}")
+    async def snowluma_vnc_ws(websocket, path: str):
+        from fastapi import WebSocketDisconnect
+
+        sign = signer()
+        authed = True
+        if sign is not None and sign.auth_required:
+            authed = bool(sign.parse(websocket.cookies.get(COOKIE_NAME, "")))
+        if not authed:
+            await websocket.close(code=4401)
+            return
+        try:
+            from websockets.asyncio.client import connect as ws_connect
+        except ImportError:  # pragma: no cover - 旧版 websockets
+            from websockets.client import connect as ws_connect  # type: ignore
+        target = _SL_VNC_UPSTREAM.replace("http://", "ws://", 1).replace("https://", "wss://", 1) + "/" + path
+        if websocket.url.query:
+            target += "?" + websocket.url.query
+        # noVNC 的 websockify 要协商 binary/base64 子协议，两边原样透传
+        offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+        try:
+            upstream = await ws_connect(target, max_size=None, subprotocols=offered or None)
+        except Exception:  # noqa: BLE001 - 本体未运行就关连接
+            await websocket.close(code=4502)
+            return
+        await websocket.accept(subprotocol=getattr(upstream, "subprotocol", None))
 
         async def _to_upstream():
             try:
