@@ -147,6 +147,52 @@ def test_fxtwitter_video_thumbnail_cover_goes_through_weserv():
     )
 
 
+VIDEO_TWEET = {
+    "id": "12", "author": {"screen_name": "vid"}, "text": "clip",
+    "media": {"videos": [{
+        "type": "video", "duration": 30.03,
+        "url": "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/a.mp4?tag=16",
+        "thumbnail_url": "https://pbs.twimg.com/media/v.jpg",
+        "formats": [
+            {"url": "https://video.twimg.com/amplify_video/1/pl/a.m3u8?tag=16",
+             "container": "m3u8"},
+            {"url": "https://video.twimg.com/amplify_video/1/vid/avc1/480x270/a.mp4?tag=16",
+             "bitrate": 288000, "container": "mp4", "codec": "h264"},
+            {"url": "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/a.mp4?tag=16",
+             "bitrate": 2176000, "container": "mp4", "codec": "h264"},
+            {"url": "https://video.twimg.com/amplify_video/1/vid/avc1/1920x1080/a.mp4?tag=16",
+             "bitrate": 10368000, "container": "mp4", "codec": "h264"},
+        ],
+    }]},
+}
+
+
+def test_fxtwitter_video_picks_fast_mp4_variant_not_original():
+    # 不挑 10Mbps 原片：720p 档体积小、下载快，画质够看；时长一并取出，
+    # 发送侧的时长上限判定靠它。
+    url, seconds = xapi.video({"code": 200, "tweet": VIDEO_TWEET}, "12")
+    assert url == "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/a.mp4?tag=16"
+    assert seconds == 30
+
+
+def test_fxtwitter_video_long_clip_drops_to_variant_that_fits():
+    # 10 分钟片子 2.176Mbps 估算超 90MB，降到能装下的那档，免走转码。
+    tweet = json.loads(json.dumps(VIDEO_TWEET))
+    tweet["media"]["videos"][0]["duration"] = 600
+    url, seconds = xapi.video({"code": 200, "tweet": tweet}, "12")
+    assert "/480x270/" in url and seconds == 600
+
+
+def test_fxtwitter_video_rejects_foreign_and_mismatched():
+    tweet = json.loads(json.dumps(VIDEO_TWEET))
+    tweet["media"]["videos"][0]["formats"] = [
+        {"url": "https://evil.example/a.mp4", "bitrate": 1000, "container": "mp4"}]
+    tweet["media"]["videos"][0]["url"] = "https://evil.example/a.mp4"
+    assert xapi.video({"code": 200, "tweet": tweet}, "12") == ("", 0)
+    assert xapi.video({"code": 200, "tweet": VIDEO_TWEET}, "999") == ("", 0)
+    assert xapi.video({"code": 200, "tweet": TWEET["tweet"]}, STATUS) == ("", 0)
+
+
 def test_fxtwitter_non_pbs_cover_is_kept_as_is():
     tweet = {"id": "11", "author": {"screen_name": "pic"}, "text": "hi",
              "media": {"photos": [{"url": "https://cdn.example.com/a.jpg?x=1"}]}}
@@ -300,6 +346,15 @@ def test_plugin_prefers_fxtwitter():
     assert card.title.startswith("Je vois beaucoup de gens dire")
     assert card.cover == "https://images.weserv.nl/?url=pbs.twimg.com/media/fx.jpg&w=1024"
     assert card.stats["点赞"] == 1284
+
+
+def test_plugin_x_video_detail_carries_direct_link_and_duration():
+    payload = {"code": 200, "tweet": {**VIDEO_TWEET, "id": STATUS}}
+    card, calls = run_plugin(URL, {MIRROR: mirror(payload)})
+    assert calls == [MIRROR]
+    assert card is not None
+    assert card.video == "https://video.twimg.com/amplify_video/1/vid/avc1/1280x720/a.mp4?tag=16"
+    assert card.duration_seconds == 30 and card.duration == "0:30"
 
 
 def test_plugin_uses_oembed_when_mirror_fails():

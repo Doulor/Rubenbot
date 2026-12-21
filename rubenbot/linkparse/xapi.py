@@ -85,6 +85,54 @@ def _media(tweet: dict) -> tuple[str, str]:
     return " · ".join(parts), cover
 
 
+def _video_url(value) -> str:
+    """只认 video.twimg.com 的 https mp4 直链；m3u8 与外站地址不发。"""
+    url = _text(value, 2000)
+    parts = urlsplit(url)
+    if (parts.scheme == "https" and parts.hostname == "video.twimg.com"
+            and parts.path.endswith(".mp4")):
+        return url
+    return ""
+
+
+def video(data: dict, status_id: str) -> tuple[str, int]:
+    """取第一条视频的 ``(mp4 直链, 时长秒)``；没有或对不上推文时返回空。
+
+    直链只给 link_detail 插件单独发视频用，不进 ``fields``（那是给模型看的
+    数据）。变体不挑最高码率：原片常是 10Mbps 级，体积大、协议端下载慢，
+    还容易撞体积上限走转码；挑估算体积在 90MB 内、码率不超过 2.5Mbps
+    的最高一档（实测约 720p），都没有就取最低码率一档兜底。
+    """
+    item = data.get("tweet") if isinstance(data, dict) else None
+    if not isinstance(item, dict) or str(item.get("id") or "") != str(status_id):
+        return "", 0
+    media = item.get("media")
+    videos = media.get("videos") if isinstance(media, dict) else None
+    for entry in videos or []:
+        if not isinstance(entry, dict):
+            continue
+        duration = entry.get("duration")
+        seconds = (max(1, round(duration))
+                   if type(duration) in (int, float) and duration > 0 else 0)
+        variants = []
+        for fmt in entry.get("formats") or []:
+            if not isinstance(fmt, dict) or fmt.get("container") != "mp4":
+                continue
+            url = _video_url(fmt.get("url"))
+            bitrate = fmt.get("bitrate")
+            if url and type(bitrate) is int and bitrate > 0:
+                variants.append((bitrate, url))
+        if variants:
+            variants.sort()
+            fitting = [v for v in variants
+                       if v[0] <= 2_500_000
+                       and (not seconds or v[0] * seconds / 8 <= 90 * 1024 * 1024)]
+            return (fitting[-1] if fitting else variants[0])[1], seconds
+        if url := _video_url(entry.get("url")):
+            return url, seconds
+    return "", 0
+
+
 def fields(data: dict, status_id: str) -> dict:
     """取一条推文的统一字段；不是所请求的那条时返回空字典。
 

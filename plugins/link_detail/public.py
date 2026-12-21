@@ -8,7 +8,7 @@ from rubenbot.linkparse.fetch import FetchError
 
 from . import public_api, public_pages
 from .model import Detail
-from .public_common import Page, decode, detail, obj, text
+from .public_common import Page, clock, decode, detail, obj, text
 
 # X 的推文镜像：x.com 在部分出口上完全连不上，publish.twitter.com 的 oEmbed
 # 也可能返回空，fxtwitter 的公开 JSON 能给出作者、正文、时间与媒体。
@@ -132,19 +132,23 @@ def _x_mirror_url(url):
     return f'{_X_MIRROR}{match[1]}/status/{match[2]}'
 
 
-def _x_detail(fields):
+def _x_detail(fields, video=('', 0)):
     """fxtwitter 字段 → 作品卡：标题用正文开头，余下正文放描述，不补写。
 
     卡片只展示一段标题和一段描述，把正文从标题接缝处切开，避免同一段话
-    在回复里出现两遍；正文很短时整句都留在标题里。
+    在回复里出现两遍；正文很短时整句都留在标题里。视频直链与时长单独
+    填进详情，发送侧据此在卡片后单独发视频（与快手、抖音同一条路）。
     """
     body = text(fields.get('正文'))
     media = text(fields.get('媒体'))
     title, rest = (body, '') if len(body) <= 120 else (body[:120].rstrip(), body[120:].lstrip())
     stats = {label: fields[key] for label, key in
              (('点赞', '点赞'), ('转发', '转发'), ('回复', '回复'), ('查看', '查看')) if key in fields}
+    url, seconds = video
     return detail(title or media, author=fields.get('作者'), cover=fields.get('封面'),
-                  description=rest, published=fields.get('发布时间'), stats=stats)
+                  description=rest, published=fields.get('发布时间'), stats=stats,
+                  duration=clock(seconds) if seconds else '',
+                  video=url, duration_seconds=seconds)
 
 
 async def _x_mirror(url, ident, read):
@@ -161,8 +165,9 @@ async def _x_mirror(url, ident, read):
     a, b = urlsplit(api), urlsplit(result.final_url)
     if (a.scheme, a.netloc, a.path.rstrip('/')) != (b.scheme, b.netloc, b.path.rstrip('/')):
         return None
-    fields = xapi.fields(xapi.parse(result.text), ident)
-    return _x_detail(fields) if fields else None
+    data = xapi.parse(result.text)
+    fields = xapi.fields(data, ident)
+    return _x_detail(fields, xapi.video(data, ident)) if fields else None
 
 
 def _x_page(page, ident):
