@@ -167,7 +167,9 @@ class LinkDetail:
             logger.info('%s 视频超过上限 %dMB 且无法转码（ffmpeg=%s 时长=%s），只发卡片',
                         key, limit_mb, bool(ffmpeg), duration)
             return ''
-        kbps = self._transcode_bitrate_kbps(duration, limit_mb)
+        # 转码产物走 base64:// 内联发送，体积膨胀 4/3，SnowLuma 的 HTTP
+        # body 上限约 100MB，93MB 产物实测 413。目标封顶 64MB 留余量。
+        kbps = self._transcode_bitrate_kbps(duration, min(limit_mb, 64))
         async with self._transcode_slot:
             started = time.monotonic()
             with tempfile.TemporaryDirectory(prefix='link-detail-') as tmp:
@@ -179,8 +181,8 @@ class LinkDetail:
                         ffmpeg, '-nostdin', '-v', 'error', '-y',
                         '-reconnect', '1', '-reconnect_streamed', '1',
                         '-reconnect_delay_max', '5', '-i', video,
-                        '-vf', "scale='min(1280,iw)':-2,fps=30",
-                        '-c:v', 'libx264', '-preset', 'veryfast',
+                        '-vf', "scale='min(960,iw)':-2,fps=30",
+                        '-c:v', 'libx264', '-preset', 'superfast',
                         '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps * 2}k',
                         '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(out),
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
