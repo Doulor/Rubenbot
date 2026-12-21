@@ -354,3 +354,8 @@ def test_transcode_bitrate_fits_limit():
     total_mb = (kbps + 128) * 1000 * 410 / 8 / 1048576
     assert total_mb <= 100
     assert kbps >= 300
+
+
+def test_probe_duration_missing_file_returns_zero(tmp_path):
+    from plugins.link_detail.plugin import LinkDetail
+    assert asyncio.run(LinkDetail._probe_duration(tmp_path / 'nope.mp4')) == 0

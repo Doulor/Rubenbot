@@ -172,27 +172,56 @@ class LinkDetail:
             started = time.monotonic()
             with tempfile.TemporaryDirectory(prefix='link-detail-') as tmp:
                 out = Path(tmp) / 'video.mp4'
-                proc = await asyncio.create_subprocess_exec(
-                    ffmpeg, '-nostdin', '-v', 'error', '-y', '-i', video,
-                    '-vf', "scale='min(1280,iw)':-2,fps=30",
-                    '-c:v', 'libx264', '-preset', 'veryfast',
-                    '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps * 2}k',
-                    '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(out),
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-                try:
-                    _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
-                except TimeoutError:
-                    proc.kill()
-                    logger.warning('%s 视频转码超时，只发卡片', key)
-                    return ''
-                if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
-                    logger.warning('%s 视频转码失败 rc=%s：%s', key, proc.returncode,
-                                   err.decode('utf-8', 'ignore')[-200:])
-                    return ''
-                out_size = out.stat().st_size
-                logger.info('%s 视频转码完成 %.0fMB→%.0fMB 码率 %dkbps 耗时 %.0fs',
-                            key, size / 1048576, out_size / 1048576, kbps, time.monotonic() - started)
-                return 'base64://' + base64.b64encode(out.read_bytes()).decode('ascii')
+                # CDN 中途掐断时 ffmpeg 会把断流当正常 EOF、rc=0 产出残片，
+                # 所以开 HTTP 重连，且转完必须验输出时长，残了重试一次。
+                for attempt in (1, 2):
+                    proc = await asyncio.create_subprocess_exec(
+                        ffmpeg, '-nostdin', '-v', 'error', '-y',
+                        '-reconnect', '1', '-reconnect_streamed', '1',
+                        '-reconnect_delay_max', '5', '-i', video,
+                        '-vf', "scale='min(1280,iw)':-2,fps=30",
+                        '-c:v', 'libx264', '-preset', 'veryfast',
+                        '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps * 2}k',
+                        '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(out),
+                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+                    try:
+                        _, err = await asyncio.wait_for(proc.communicate(), timeout=900)
+                    except TimeoutError:
+                        proc.kill()
+                        logger.warning('%s 视频转码超时，只发卡片', key)
+                        return ''
+                    if proc.returncode != 0 or not out.is_file() or out.stat().st_size == 0:
+                        logger.warning('%s 视频转码失败 rc=%s：%s', key, proc.returncode,
+                                       err.decode('utf-8', 'ignore')[-200:])
+                        return ''
+                    out_duration = await self._probe_duration(out)
+                    if out_duration and out_duration < duration * 0.95:
+                        logger.warning('%s 视频转码残片 输出%.0fs/原片%ds（第%d次）',
+                                       key, out_duration, duration, attempt)
+                        continue
+                    out_size = out.stat().st_size
+                    logger.info('%s 视频转码完成 %.0fMB→%.0fMB 码率 %dkbps 耗时 %.0fs',
+                                key, size / 1048576, out_size / 1048576, kbps,
+                                time.monotonic() - started)
+                    return 'base64://' + base64.b64encode(out.read_bytes()).decode('ascii')
+                logger.warning('%s 视频转码两次都是残片，只发卡片', key)
+                return ''
+
+    @staticmethod
+    async def _probe_duration(path):
+        """ffprobe 读输出时长（秒）；探不到返回 0（不拦截发送）。"""
+        ffprobe = shutil.which('ffprobe')
+        if not ffprobe:
+            return 0
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffprobe, '-v', 'error', '-show_entries', 'format=duration',
+                '-of', 'csv=p=0', str(path),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+            return float(out.decode('ascii', 'ignore').strip() or 0)
+        except Exception:
+            return 0
 
     async def _video_size(self, video):
         """HEAD 查直链体积；查不到返回 0（照常尝试发送）。"""
