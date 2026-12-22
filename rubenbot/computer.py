@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import time
+from typing import NamedTuple
 from pathlib import Path
 from typing import Any
 
 from .adapters.base import BaseAdapter, CapabilityNotSupported, MessageEvent
+from .computer_errors import FATAL, RECOVERABLE, ToolFailure, fatal
 from .computer_exec import ComputerContext
 from .computer_fetch import fetch_url
 from .config import ComputerConfig
@@ -28,7 +30,7 @@ TASK_GUIDANCE = ("只按当前发送者的委托实际调用电脑工具，工�
                  "不要猜目录和文件内容。要求交付附件时必须用 send_file 发回当前会话。"
                  "先想清步骤再动手，别无谓地 list_dir 探索：查资料直接 fetch_url 或 run_command，"
                  "写文件用 write_file，交付用 send_file，能一步到位的不要绕。"
-                 "按需分步执行，只凭本轮成功的工具结果确认完成。交付物已经送达时直接停下，"
+                 "某一步工具失败（超时、打不开、文件不存在）不要停下交代，换来源、换方法继续，比如换新闻站/RSS、用 run_command 抓取、改路径重试；实在无路可走再说明。按需分步执行，只凭本轮成功的工具结果确认完成。交付物已经送达时直接停下，"
                  "不要再补总结、确认或邀约；查询类委托只用结果本身作答。")
 
 # 指代型委托：原话本身不含任务（「再来一次」「继续」），任务在上文里。
@@ -252,13 +254,13 @@ def definitions(config: ComputerConfig, event: MessageEvent | None) -> list[dict
 def _workspace(base: Path, event: MessageEvent) -> Path:
     if (not _SAFE_PLATFORM.fullmatch(event.platform) or not _SAFE_ID.fullmatch(event.sender_id)
             or event.sender_id in {".", ".."} or event.sender_id.startswith(".command-")):
-        raise ValueError("无效的平台或发送者标识")
+        raise fatal("无效的平台或发送者标识")
     # base 的父目录来自本地部署，不受模型控制。访客永远没有父目录的写权限。
     base.parent.mkdir(parents=True, exist_ok=True)
     for directory in (base, base / event.platform, base / event.platform / event.sender_id):
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink() or not directory.is_dir():
-            raise ValueError("访客工作目录无效")
+            raise fatal("访客工作目录无效")
     return directory
 
 
@@ -280,17 +282,25 @@ def audit_denial(config: ComputerConfig, store: MemoryStore, event: MessageEvent
                               'host' if is_host(config, event) else 'sandbox', tool, summary, False, 0)
 
 
+class ToolResult(NamedTuple):
+    """一次电脑工具调用的结果；失败带结构化类别，循环据此决定继续还是终止。"""
+
+    success: bool
+    content: str
+    failure_kind: str = ""  # 成功为空；失败为 RECOVERABLE 或 FATAL
+
+
 async def call(config: ComputerConfig, store: MemoryStore, base: Path, event: MessageEvent,
-               adapter: BaseAdapter | None, name: str, args: dict | None) -> tuple[bool, str]:
+               adapter: BaseAdapter | None, name: str, args: dict | None) -> ToolResult:
     host = is_host(config, event)
     started = time.monotonic()
     success = False
     try:
         if not config.enabled:
-            raise ValueError("电脑操作未开启")
+            raise fatal("电脑操作未开启")
         if name == "read_own_log":
             if not host:
-                raise ValueError("该工具仅对机主开放")
+                raise fatal("该工具仅对机主开放")
             if args is None or set(args) - {"keyword"}:
                 raise ValueError("工具参数不合法")
             keyword = args.get("keyword", "")
@@ -310,7 +320,7 @@ async def call(config: ComputerConfig, store: MemoryStore, base: Path, event: Me
                 encoded = encoded[-config.output_limit_bytes:]
                 result = encoded.decode("utf-8", "ignore")
             success = True
-            return True, result
+            return ToolResult(True, result)
         if args is None or set(args) - _TOOLS[name][1].keys():
             raise ValueError("工具参数不合法")
         params = {"path": "."} if name == "list_dir" and not args else args
@@ -321,15 +331,15 @@ async def call(config: ComputerConfig, store: MemoryStore, base: Path, event: Me
                               timeout=config.command_timeout_seconds, output_limit=config.output_limit_bytes)
         if name == "fetch_url":
             result = await fetch_url(args["url"], sandbox=not host, output_limit=ctx.output_limit,
-                                     timeout=ctx.timeout)
+                                     timeout=config.fetch_timeout_seconds)
         elif name == "send_file":
             if adapter is None:
-                raise ValueError("当前平台不支持文件附件")
+                raise fatal("当前平台不支持文件附件")
             content = await ctx.file_bytes(args["path"])
             try:
                 await adapter.send_file(event.chat_id, Path(args["path"]).name, content, chat_type=event.chat_type)
             except CapabilityNotSupported:
-                raise ValueError("当前平台不支持文件附件") from None
+                raise fatal("当前平台不支持文件附件") from None
             except Exception:
                 # 上游错误可能包含上传体、鉴权 URL 或协议端的本地路径。
                 raise ValueError("平台未能发送附件") from None
@@ -340,13 +350,18 @@ async def call(config: ComputerConfig, store: MemoryStore, base: Path, event: Me
                       "write_file": ctx.write_file, "list_dir": ctx.list_dir}[name]
             result = await action(**params)
         success = True
-        return True, result
+        return ToolResult(True, result)
+    except ToolFailure as exc:
+        return ToolResult(False, f"操作失败：{exc}", exc.kind)
     except OSError as exc:
-        return False, f"操作失败：{exc.strerror or '文件或网络不可用'}"
+        # 文件不存在、权限不够这类换路径/换方法可能走通，按可恢复处理。
+        return ToolResult(False, f"操作失败：{exc.strerror or '文件或网络不可用'}", RECOVERABLE)
     except (ValueError, RuntimeError) as exc:
-        return False, f"操作失败：{exc}"
+        # 抓取超时/HTTP 错误、命令退出码、参数写错：模型换路继续。
+        return ToolResult(False, f"操作失败：{exc}", RECOVERABLE)
     except Exception:
-        return False, "操作失败：执行环境不可用。"
+        # 未预期的执行环境故障不喂回模型瞎重试，终止并说明。
+        return ToolResult(False, "操作失败：执行环境不可用。", FATAL)
     finally:
         store.log_computer_action(make_person_id(event.platform, event.sender_id),
                                   "host" if host else "sandbox", name, _summary(name, args),

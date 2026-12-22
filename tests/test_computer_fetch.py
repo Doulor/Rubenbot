@@ -72,7 +72,10 @@ def network(monkeypatch):
 
 
 def fetch(url="https://page.test/", sandbox=True, output_limit=256):
-    return asyncio.run(fetch_url(url, sandbox=sandbox, output_limit=output_limit, timeout=2))
+    # 机主走环境代理是新口径（单独用例覆盖）；这里显式关代理测传输本身，
+    # fixture 里埋的无效代理同时证明访客沙盒不继承环境代理。
+    return asyncio.run(fetch_url(url, sandbox=sandbox, output_limit=output_limit,
+                                 timeout=2, use_proxy=False))
 
 
 def test_pins_connection_preserves_tls_and_extracts_body(network):
@@ -150,7 +153,7 @@ def test_evidence_reader_rejects_non_document_before_body(network):
     assert network.connections[0][2].closed
 
 
-def test_host_allows_loopback_and_skips_proxy(network):
+def test_host_allows_loopback(network):
     network.replies = [[b"HTTP/1.1 200 OK\r\n\r\nhost page"]]
     assert fetch("http://127.0.0.1:9090", sandbox=False) == "host page"
     assert network.connections[0][:2] == ("127.0.0.1", 9090)
@@ -248,7 +251,7 @@ def test_body_cannot_stall_after_headers(network, monkeypatch):
     monkeypatch.setattr(Wire, "read", delayed)
     network.replies = [[b"HTTP/1.1 200 OK\r\n\r\nbegin"]]
     with pytest.raises(ValueError, match="超时"):
-        asyncio.run(fetch_url("http://page.test/", sandbox=False, timeout=.15, output_limit=32))
+        asyncio.run(fetch_url("http://page.test/", sandbox=False, timeout=.15, output_limit=32, use_proxy=False))
     assert network.connections[0][2].closed
 
 
