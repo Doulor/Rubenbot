@@ -604,8 +604,8 @@ class RubenBot(IngressMixin, VerdictMixin, ContextMixin, GenerationMixin, Delive
             logger.warning("会话状态蒸馏异常：%s", exc)
         # FTS 索引维护：存量回填分批推进 + 脏队列排空，不阻塞收消息
         try:
-            self.store.fts_backfill_step()
-            self.store.fts_drain()
+            self.store.fts_backfill_step(limit=3000)
+            self.store.fts_drain(limit=3000)
         except Exception as exc:  # noqa: BLE001
             logger.warning("FTS 索引维护异常：%s", exc)
         self._trim_usage(now)
