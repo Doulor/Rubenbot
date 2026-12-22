@@ -3892,7 +3892,7 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
   llm.role_pools = pools;
   llm.model_strategies = strategies;
   const labels = new Map(Object.entries({
-    chat: "对话（默认池）", reply: "核心回复", vision: "看图", fast: "快速任务", summary: "滚动摘要",
+    chat: "对话（默认池）", reply: "核心回复", computer: "电脑操控", vision: "看图", fast: "快速任务", summary: "滚动摘要",
     extract: "记忆抽取", consolidate: "记忆归纳", gate: "分寸审查", distill: "画像提炼",
     reply_gate: "回复门分类",
   }));
@@ -4216,6 +4216,7 @@ function modelsEditor(draft, observations = {}, historyWarning = "") {
         h("div", { class: "model-pool-head" },
           h("div", { class: "model-module-title" },
             h("strong", { class: "field-label" }, label),
+            role === "computer" ? infoTip("电脑操控任务（查文件、跑命令、写文件发回等）的多轮工具循环用哪个模型，失败/交付说明句也走它。没配就跟随「对话」池；单独配了就不吃「核心回复」的按次额度，适合放便宜但工具调用稳的模型。普通聊天回复不受这里影响。", "电脑操控模型") : null,
             h("span", { class: "field-hint" }, role)),
           h("span", { class: "field-label-row" }, strategy,
             infoTip("这个模块每次调用从哪个模型开始：故障转移按顺序用第一个，失败才换下一个；轮询每次轮换起点，分摊用量；随机每次抽一个。跟随默认策略就是用「调用参数」里的默认调用策略。", `${label}调用策略`)),

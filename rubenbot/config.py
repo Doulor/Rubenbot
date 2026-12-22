@@ -56,6 +56,9 @@ ROLE_FALLBACKS: dict[str, tuple[str, ...]] = {
     # 核心回复：真正回复人的那一次生成（含工具轮次）单独成角色，
     # 按次计费的贵模型只配给它；没配就跟随 chat，后台调用不碰它。
     "reply": ("chat",),
+    # 电脑操控：操作委托的多轮工具循环单独成角色，不吃核心回复的按次额度；
+    # 没配就跟随 chat（便宜池打头），失败/交付说明句也走它。
+    "computer": ("chat",),
     "extract": ("chat",),
     "consolidate": ("chat",),
     "fast": ("chat",),
