@@ -264,8 +264,11 @@ class GenerationMixin:
                     return silent("computer_task_failed", completed=False)
                 return await self.llm.complete(working, role="reply", task=task)
             required = operation and (index == 0 or (deliver_file and not file_sent))
-            message = await self._call_with_tools(working, tools, role="reply", task=task,
-                                                  tool_choice='required' if required else 'auto')
+            # 电脑任务的多轮工具循环走 computer 角色（没配跟随 chat），
+            # 不吃核心回复 reply 的按次额度；普通聊天工具轮仍走 reply。
+            message = await self._call_with_tools(
+                working, tools, role="computer" if operation else "reply", task=task,
+                tool_choice='required' if required else 'auto')
             tool_calls = message.get("tool_calls") or []
             if operation:
                 flight = self._flights.get((event.platform, event.chat_type, event.chat_id))
@@ -388,7 +391,9 @@ class GenerationMixin:
         ]
         text = ""
         try:
-            kwargs: dict[str, Any] = {"role": "chat", "task": "gen_outcome"}
+            # 交付说明是电脑任务的收尾，归 computer 角色（没配跟随 chat，
+            # 与旧行为一致）；纯聊天回复不经过这里。
+            kwargs: dict[str, Any] = {"role": "computer", "task": "gen_outcome"}
             if self._accepts_kwarg(self.llm.complete, "max_tokens"):
                 kwargs["max_tokens"] = 120
             text = await self.llm.complete(messages, **kwargs)

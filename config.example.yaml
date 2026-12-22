@@ -19,6 +19,8 @@ llm:
       - {provider: deepseek, model: deepseek-chat}
       # - {provider: backup, model: chat-model}
     # vision: [{provider: backup, model: vision-model}]
+    # reply: [{provider: backup, model: chat-model}]  # 核心回复（真正回复人的生成）；不写就跟随 chat
+    # computer: [{provider: deepseek, model: deepseek-chat}]  # 电脑操控多轮工具循环；不写就跟随 chat，不吃核心回复额度
     # reply_gate: [{provider: deepseek, model: deepseek-chat}]  # 生成前分类；不写就跟随 fast
   # 未指定的角色仍按原回退链取整个池，如 distill → consolidate → chat。
   # 模型池策略：failover（按顺序故障转移）/ round_robin（轮询）/ random（随机）

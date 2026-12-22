@@ -13,8 +13,8 @@ def test_reply_role_falls_back_to_chat():
 
 def test_core_generation_uses_reply_role():
     src = (ROOT / "rubenbot/core_generation.py").read_text(encoding="utf-8")
-    # 核心生成（含工具轮次）走 reply；失败说明句 gen_outcome 保留便宜的 chat
-    assert src.count('role="reply"') == 5
+    # 核心生成（含普通聊天工具轮次）走 reply；电脑任务工具轮与说明句走 computer
+    assert src.count('role="reply"') == 4
     assert 'role="chat", task=task' not in src
 
 
