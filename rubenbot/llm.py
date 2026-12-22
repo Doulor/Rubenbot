@@ -10,7 +10,7 @@
 ``round_robin`` 每次调用轮换起点；``random`` 每次均匀随机。列表里只有一个模型
 时三种策略与旧行为完全一致（沿用 ``max_retries`` 的退避重试）；多个模型时最多
 按列表走一遍、不额外退避，全部失败抛出最后一次的错误。403 若正文带额度/余额
-含义按可切换处理（额度打完切兜底），普通 403/401/404 仍直接失败。失败的模型
+含义按可切换处理（额度打完切兜底）；404（上游说模型不存在/已下架/未提供）同样切下一个并进冷却——换个模型就能救，普通 403/401 仍直接失败。失败的模型
 按 (provider, model) 进内存冷却（跨角色共享、重启清零）：冷却期内池排序跳过它，
 到期放行一次探测，成功恢复、再失败按指数退避延长；全池都在冷却时忽略冷却
 按原顺序试。冷却基础秒数见 ``llm.cooldown_seconds``，0 关闭。
@@ -150,12 +150,13 @@ _QUOTA_403_RE = re.compile(
 )
 
 # 失败冷却分档倍率（乘 llm.cooldown_seconds 基础值，默认 180 秒）：
-# 5xx/网络 3 分钟、429 5 分钟、超时 10 分钟、403 额度 30 分钟，封顶 60 分钟。
+# 5xx/网络 3 分钟、429 5 分钟、超时 10 分钟、403 额度/404 模型不可用 30 分钟，封顶 60 分钟。
 _COOLDOWN_MULTIPLIERS = {
     "server_error": 1.0,
     "rate_limit": 5 / 3,
     "timeout": 10 / 3,
     "quota": 10.0,
+    "model_unavailable": 10.0,
 }
 _COOLDOWN_CAP_MULTIPLIER = 20.0
 
@@ -321,7 +322,7 @@ def error_diagnostic(exc: BaseException | None) -> dict[str, Any]:
     只给类别、异常类型名与 HTTP 状态码；错误原文、token、key、请求正文
     绝不进日志（与发送诊断日志同一口径）。``error_kind`` 取值：quota /
     auth / rate_limit / server / network / timeout / invalid_response /
-    client_error / budget / tools_unsupported / unknown。
+    model_unavailable / client_error / budget / tools_unsupported / unknown。
     """
     if exc is None:
         return {"error_kind": "unknown", "exc_type": "None"}
@@ -340,6 +341,8 @@ def error_diagnostic(exc: BaseException | None) -> dict[str, Any]:
                 kind = "timeout"
             elif node.status == 403 and node.quota:
                 kind = "quota"
+            elif node.status == 404:
+                kind = "model_unavailable"
             elif node.status in (401, 403):
                 kind = "auth"
             elif 500 <= node.status < 600:
@@ -368,6 +371,7 @@ _COOLDOWN_KIND_BY_ERROR = {
     "server": "server_error",
     "network": "server_error",
     "invalid_response": "server_error",
+    "model_unavailable": "model_unavailable",
 }
 
 
@@ -375,6 +379,7 @@ def _failure_kind(exc: BaseException) -> str | None:
     """把一次尝试失败归到冷却分档；不可切换的失败返回 None（不进冷却）。
 
     分档：timeout（超时/408）/ rate_limit（429）/ quota（403 额度类）/
+    model_unavailable（404 模型不存在/已下架）/
     server_error（5xx、网络错误、空响应等其余可切换故障）。
     """
     return _COOLDOWN_KIND_BY_ERROR.get(error_diagnostic(exc)["error_kind"])
@@ -684,7 +689,7 @@ class LLMClient:
         - 单模型列表：完全沿用旧行为——``max_retries`` 次退避重试，最终失败
           抛 ``LLM 调用最终失败``。
         - 多模型列表：按策略排好的顺序最多走一遍；可重试的失败切下一个模型
-          （含 403 额度类），400/401/普通 403/404 这类换模型也救不了的错误
+          （含 403 额度类与 404 模型不可用），400/401/普通 403 这类换模型也救不了的错误
           直接抛（不重试、不降级）。全部失败时抛出最后一次的错误。
         - 失败冷却：可切换的失败让该模型进冷却（见 ``_note_cooldown_failure``），
           冷却期内排序跳过；到期只放行一个探测；全池冷却则忽略冷却照常试。

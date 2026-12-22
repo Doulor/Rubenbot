@@ -51,7 +51,7 @@ def _connect_error_with_cause() -> httpx.ConnectError:
     (LLMResponseError("x", status=429), "rate_limit", 429),
     (LLMResponseError("x", status=408), "timeout", 408),
     (LLMResponseError("x", status=502), "server", 502),
-    (LLMResponseError("x", status=404), "client_error", 404),
+    (LLMResponseError("x", status=404), "model_unavailable", 404),
     (_wrapped(LLMInvalidResponse("no choices")), "invalid_response", None),
     (LLMError("plain"), "unknown", None),
 ])

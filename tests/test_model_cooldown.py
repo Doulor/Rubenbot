@@ -90,13 +90,20 @@ def test_403_quota_switches_to_next_model(body):
 @pytest.mark.parametrize("status,body", [
     (403, '{"error":{"message":"forbidden: account banned"}}'),
     (401, '{"error":{"message":"invalid api key, quota unknown"}}'),
-    (404, '{"error":{"message":"model not found"}}'),
 ])
 def test_non_quota_4xx_does_not_switch(status, body):
     pool = Pool({"m-a": err(status, body), "m-b": ok("from-b")})
     with pytest.raises(LLMError):
         run(pool.client())
     assert pool.calls == ["m-a"]
+
+
+def test_404_model_unavailable_switches_to_next_model():
+    # 上游把模型下架/关停回 404 时，换池里下一个模型能救，不能整轮直接失败。
+    body = '{"error":{"message":"model not found"}}'
+    pool = Pool({"m-a": err(404, body), "m-b": ok("from-b")})
+    assert run(pool.client()) == "from-b"
+    assert pool.calls == ["m-a", "m-b"]
 
 
 # ----------------------------------------------------------------------
