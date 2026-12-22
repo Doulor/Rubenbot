@@ -196,6 +196,9 @@ class LLMConfig:
     chat_frequency_penalty: float = 0.3
     timeout: float = 60.0
     max_retries: int = 2
+    # 模型失败冷却基础秒数（5xx/网络档）；429 为 5/3 倍、超时 10/3 倍、
+    # 403 额度类 10 倍，连续失败翻倍、封顶 20 倍。0 关闭冷却。
+    cooldown_seconds: float = 180.0
     # 角色 → 模型名（单个字符串）或按优先级排的模型名列表（模型池）。
     # 放在末尾是为了不改变旧字段的位置参数顺序。
     models: dict[str, str | list[str]] = field(default_factory=dict)

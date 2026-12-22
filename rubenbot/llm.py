@@ -9,7 +9,11 @@
 模型池（Q14）：一个角色可以配多个模型。``failover`` 按顺序调、失败切下一个；
 ``round_robin`` 每次调用轮换起点；``random`` 每次均匀随机。列表里只有一个模型
 时三种策略与旧行为完全一致（沿用 ``max_retries`` 的退避重试）；多个模型时最多
-按列表走一遍、不额外退避，全部失败抛出最后一次的错误。
+按列表走一遍、不额外退避，全部失败抛出最后一次的错误。403 若正文带额度/余额
+含义按可切换处理（额度打完切兜底），普通 403/401/404 仍直接失败。失败的模型
+按 (provider, model) 进内存冷却（跨角色共享、重启清零）：冷却期内池排序跳过它，
+到期放行一次探测，成功恢复、再失败按指数退避延长；全池都在冷却时忽略冷却
+按原顺序试。冷却基础秒数见 ``llm.cooldown_seconds``，0 关闭。
 
 可选的 ``usage_recorder`` 在每次调用尝试后回调一条用量记录；上游没给 usage
 时 token 记 ``None``（落库为 NULL），不猜不编。记录失败只记 debug，不影响主流程。
@@ -137,6 +141,24 @@ _ADAPTABLE_PARAMS = frozenset({
 # 单次调用里参数自适应重试的上限（不含首次尝试），防无限循环。
 _MAX_PARAM_ADAPTATIONS = 3
 
+# 403 额度类错误识别：正文带额度/余额/配额含义才按可切换处理，保守匹配、
+# 宁漏勿误——普通权限/封禁 403 不切。只看状态码不够：中转垫片额度耗尽回 403。
+_QUOTA_403_RE = re.compile(
+    r"quota|insufficient[ _-]?(?:balance|quota|funds|credits?)|balance|exhausted"
+    r"|rate[ _-]?limit|too many requests|额度|余额|配额|欠费|充值",
+    re.IGNORECASE,
+)
+
+# 失败冷却分档倍率（乘 llm.cooldown_seconds 基础值，默认 180 秒）：
+# 5xx/网络 3 分钟、429 5 分钟、超时 10 分钟、403 额度 30 分钟，封顶 60 分钟。
+_COOLDOWN_MULTIPLIERS = {
+    "server_error": 1.0,
+    "rate_limit": 5 / 3,
+    "timeout": 10 / 3,
+    "quota": 10.0,
+}
+_COOLDOWN_CAP_MULTIPLIER = 20.0
+
 
 def _parse_number(text: str) -> int | float:
     """把错误里 "must be 1" 这类数字读成 int/float；读不出时返回 1。"""
@@ -226,11 +248,18 @@ class LLMInvalidResponse(LLMError):
 
 
 class LLMResponseError(LLMError):
-    """上游返回了非 2xx；``status`` 供重试策略判断。"""
+    """上游返回了非 2xx；``status`` 供重试策略判断。
 
-    def __init__(self, message: str, *, status: int):
+    ``quota`` 表示 403 正文带额度/余额含义（可切下一个模型）；``retry_after``
+    是 429 的 Retry-After 秒数（能解析时），供失败冷却尊重上游节奏。
+    """
+
+    def __init__(self, message: str, *, status: int, quota: bool = False,
+                 retry_after: float | None = None):
         super().__init__(message)
         self.status = status
+        self.quota = quota
+        self.retry_after = retry_after
 
 
 class LLMBudgetExceeded(LLMError):
@@ -269,6 +298,52 @@ def request_result_code(exc: BaseException | None) -> str:
 def is_retryable_status(status: int) -> bool:
     """408 / 429 / 5xx 值得退避重试；401、404 这类配置错误不重试。"""
     return status in RETRYABLE_STATUS or 500 <= status < 600
+
+
+def _root_cause(exc: BaseException) -> BaseException:
+    """沿 __cause__ 找到最初的错误（池里拿到的是包了一层的 LLMError）。"""
+    seen = set()
+    while exc.__cause__ is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        exc = exc.__cause__
+    return exc
+
+
+def _failure_kind(exc: BaseException) -> str | None:
+    """把一次尝试失败归到冷却分档；不可切换的失败返回 None（不进冷却）。
+
+    分档：timeout（超时/408）/ rate_limit（429）/ quota（403 额度类）/
+    server_error（5xx、网络错误、空响应等其余可切换故障）。
+    """
+    root = _root_cause(exc)
+    if isinstance(root, (ToolUnsupported, LLMBudgetExceeded)):
+        return None
+    if isinstance(root, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(root, LLMResponseError):
+        if root.status == 429:
+            return "rate_limit"
+        if root.status == 408:
+            return "timeout"
+        if root.status == 403 and root.quota:
+            return "quota"
+        if 500 <= root.status < 600:
+            return "server_error"
+        return None
+    if isinstance(root, (httpx.HTTPError, LLMInvalidResponse)):
+        return "server_error"
+    return None
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """解析 Retry-After 的秒数形式；HTTP 日期形式不解析（回落分档时长）。"""
+    if not value:
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
 
 
 def retry_delay(attempt: int, delays: tuple[float, ...] = RETRY_DELAYS) -> float:
@@ -337,6 +412,9 @@ class LLMClient:
         self._param_adaptations: dict[tuple[str, str], dict[str, tuple[str, Any]]] = {}
         # 轮询策略的调用计数：只放内存，重启/重建客户端后从头开始（规格允许）
         self._round_robin: dict[str, int] = {}
+        # 模型失败冷却：(provider, model) -> {until, failures, probing}。
+        # 跨角色共享（额度本来就共享），只放内存、重启清零。until 用 monotonic。
+        self._cooldown: dict[tuple[str, str], dict[str, Any]] = {}
 
     @property
     def supports_tools(self) -> bool:
@@ -560,9 +638,11 @@ class LLMClient:
 
         - 单模型列表：完全沿用旧行为——``max_retries`` 次退避重试，最终失败
           抛 ``LLM 调用最终失败``。
-        - 多模型列表：按策略排好的顺序最多走一遍；可重试的失败切下一个模型，
-          400/401/403/404 这类换模型也救不了的错误直接抛（不重试、不降级）。
-          全部失败时抛出最后一次的错误（包成 ``LLM 调用最终失败: ...``）。
+        - 多模型列表：按策略排好的顺序最多走一遍；可重试的失败切下一个模型
+          （含 403 额度类），400/401/普通 403/404 这类换模型也救不了的错误
+          直接抛（不重试、不降级）。全部失败时抛出最后一次的错误。
+        - 失败冷却：可切换的失败让该模型进冷却（见 ``_note_cooldown_failure``），
+          冷却期内排序跳过；到期只放行一个探测；全池冷却则忽略冷却照常试。
         """
         targets = self.config.targets_for(role)
         if allow_tool_unsupported:
@@ -572,35 +652,140 @@ class LLMClient:
                 raise ToolUnsupported("已探测到该角色的模型池不支持工具调用")
         strategy = self.config.strategy_for(role)
         order = self._model_order(role, targets, strategy)
+        order, probes = self._apply_cooldown(order, task)
 
-        # 按顺序尝试模型池，返回第一个成功的结果。可重试的失败切下一个；
+        # 按顺序尝试模型池，返回第一个成功的结果。可切换的失败切下一个；
         # 全部失败抛最后一次的错误（保留原异常类型，不吞上游信息）。
         last_error: Exception | None = None
-        for index, target in enumerate(order):
-            try:
-                return await self._call_single(
-                    target, task, payload, on_success=on_success,
-                    allow_tool_unsupported=allow_tool_unsupported, audit=audit,
-                    retries=0 if allow_tool_unsupported or len(order) > 1 else None,
-                )
-            except Exception as exc:
-                retryable = (isinstance(exc, (LLMError, httpx.HTTPError))
-                             and not isinstance(exc, (ToolUnsupported, LLMBudgetExceeded))
-                             and (not isinstance(exc, LLMResponseError) or is_retryable_status(exc.status)))
-                following = order[index + 1] if retryable and index + 1 < len(order) else None
-                # 预算熔断已有节流警告；每调用再打一行会在启动积压时刷爆日志。
-                if not isinstance(exc, LLMBudgetExceeded):
-                    log_result(logger, "LLM", None, "switch" if following else "failed",
-                               request_result_code(exc), batch=True, task=task, provider=target.provider,
-                               model=target.model, next_provider=following.provider if following else None,
-                               next_model=following.model if following else None)
-                if len(order) == 1 or not retryable:
-                    raise
-                last_error = exc.__cause__ if isinstance(exc, LLMError) and isinstance(exc.__cause__, Exception) else exc
+        attempted: set[tuple[str, str]] = set()
+        try:
+            for index, target in enumerate(order):
+                key = (target.provider, target.model)
+                attempted.add(key)
+                try:
+                    result = await self._call_single(
+                        target, task, payload, on_success=on_success,
+                        allow_tool_unsupported=allow_tool_unsupported, audit=audit,
+                        retries=0 if allow_tool_unsupported or len(order) > 1 else None,
+                    )
+                except Exception as exc:
+                    kind = _failure_kind(exc)
+                    retryable = kind is not None
+                    if retryable:
+                        # 冷却从这次尝试失败起算，不看整轮最终成没成。
+                        self._note_cooldown_failure(target, kind, exc, task,
+                                                    probe=key in probes)
+                    following = order[index + 1] if retryable and index + 1 < len(order) else None
+                    # 预算熔断已有节流警告；每调用再打一行会在启动积压时刷爆日志。
+                    if not isinstance(exc, LLMBudgetExceeded):
+                        log_result(logger, "LLM", None, "switch" if following else "failed",
+                                   request_result_code(exc), batch=True, task=task, provider=target.provider,
+                                   model=target.model, next_provider=following.provider if following else None,
+                                   next_model=following.model if following else None)
+                    if len(order) == 1 or not retryable:
+                        raise
+                    last_error = exc.__cause__ if isinstance(exc, LLMError) and isinstance(exc.__cause__, Exception) else exc
+                else:
+                    self._note_cooldown_success(target, task, probe=key in probes)
+                    return result
+        finally:
+            # 没轮到试的探测名额还回去，下次调用还能探（别把模型永久卡在探测中）。
+            for key in probes - attempted:
+                entry = self._cooldown.get(key)
+                if entry is not None:
+                    entry["probing"] = False
         assert last_error is not None
         # 全部失败时沿用与单模型一致的错误形状（信息里带最后一次的模型/状态），
         # 网络错误和空响应都包成 LLMError，调用方统一按 LLM 失败处理。
         raise LLMError(f"LLM 调用最终失败: {last_error}") from last_error
+
+    # ------------------------------------------------------------------
+    # 模型失败冷却
+    # ------------------------------------------------------------------
+
+    def _cooldown_base(self) -> float:
+        try:
+            return max(0.0, float(self.config.cooldown_seconds))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _cooldown_duration(self, kind: str, failures: int,
+                           retry_after: float | None) -> float:
+        """本次冷却秒数：分档基础值 × 连续失败翻倍，封顶；429 尊重 Retry-After。"""
+        base = self._cooldown_base()
+        cap = base * _COOLDOWN_CAP_MULTIPLIER
+        if kind == "rate_limit" and retry_after is not None:
+            return min(cap, retry_after)
+        tier = base * _COOLDOWN_MULTIPLIERS.get(kind, 1.0)
+        return min(cap, tier * (2 ** max(0, failures - 1)))
+
+    def _apply_cooldown(
+        self, order: list[ModelTarget], task: str,
+    ) -> tuple[list[ModelTarget], set[tuple[str, str]]]:
+        """按冷却状态过滤候选；返回（实际顺序，本次占用的探测名额）。
+
+        冷却未到期的跳过；已到期且没人在探的放行并占用探测名额（并发下
+        只放一个，其余继续跳过）。全部候选都在冷却时忽略冷却按原顺序试，
+        绝不比没有冷却时更差。
+        """
+        if self._cooldown_base() <= 0 or not self._cooldown:
+            return order, set()
+        now = time.monotonic()
+        available: list[ModelTarget] = []
+        probes: set[tuple[str, str]] = set()
+        skipped: list[ModelTarget] = []
+        for target in order:
+            key = (target.provider, target.model)
+            entry = self._cooldown.get(key)
+            if entry is None:
+                available.append(target)
+            elif entry["until"] > now or entry["probing"]:
+                skipped.append(target)
+            else:
+                entry["probing"] = True
+                probes.add(key)
+                available.append(target)
+        if not available:
+            # 全池冷却：忽略冷却，但仍避开别人正在探测的那个（有得选时）。
+            rest = [t for t in order
+                    if not self._cooldown.get((t.provider, t.model), {}).get("probing")]
+            log_result(logger, "LLM", None, "cooldown_all", "ignore_cooldown",
+                       batch=True, task=task, candidates=len(order))
+            return (rest or order), set()
+        for target in skipped:
+            entry = self._cooldown[(target.provider, target.model)]
+            log_result(logger, "LLM", None, "cooldown_skip", entry.get("kind") or "cooldown",
+                       batch=True, task=task, provider=target.provider, model=target.model,
+                       remain_s=max(0, int(entry["until"] - now)))
+        return available, probes
+
+    def _note_cooldown_failure(self, target: ModelTarget, kind: str,
+                               exc: BaseException, task: str, *, probe: bool) -> None:
+        base = self._cooldown_base()
+        if base <= 0:
+            return
+        key = (target.provider, target.model)
+        entry = self._cooldown.setdefault(
+            key, {"until": 0.0, "failures": 0, "probing": False, "kind": kind})
+        entry["failures"] += 1
+        entry["probing"] = False
+        entry["kind"] = kind
+        root = _root_cause(exc)
+        retry_after = root.retry_after if isinstance(root, LLMResponseError) else None
+        duration = self._cooldown_duration(kind, entry["failures"], retry_after)
+        entry["until"] = time.monotonic() + duration
+        log_result(logger, "LLM", None,
+                   "cooldown_probe_fail" if probe else "cooldown", kind,
+                   batch=True, task=task, provider=target.provider, model=target.model,
+                   cooldown_s=int(duration), failures=entry["failures"])
+
+    def _note_cooldown_success(self, target: ModelTarget, task: str, *, probe: bool) -> None:
+        key = (target.provider, target.model)
+        entry = self._cooldown.pop(key, None)
+        if entry is not None and (probe or entry["failures"]):
+            log_result(logger, "LLM", None, "cooldown_recovered", entry.get("kind") or "ok",
+                       batch=True, task=task, provider=target.provider, model=target.model,
+                       failures=entry["failures"])
 
     def _model_order(self, role: str, models: list[ModelTarget], strategy: str) -> list[ModelTarget]:
         """按策略给出本次调用的尝试顺序。
@@ -877,11 +1062,16 @@ class LLMClient:
                             else:
                                 self._no_tools.add((target.provider, model))
                             raise ToolUnsupported(f"模型不支持工具调用：{text}")
+                    quota = (resp.status_code == 403
+                             and bool(_QUOTA_403_RE.search(resp.text[:2000])))
                     error: Exception = LLMResponseError(
-                        f"LLM 返回 {resp.status_code}: {text}", status=resp.status_code
+                        f"LLM 返回 {resp.status_code}: {text}", status=resp.status_code,
+                        quota=quota,
+                        retry_after=_parse_retry_after(resp.headers.get("retry-after")),
                     )
-                    if not is_retryable_status(resp.status_code):
-                        # 401/404 这类配置错误重试也没用，直接失败
+                    if not is_retryable_status(resp.status_code) and not quota:
+                        # 401/404/普通 403 这类配置错误重试也没用，直接失败；
+                        # 403 额度类走可切换路径：切下一个模型，不在本模型重试。
                         raise error
                     last_error = error
                 else:
