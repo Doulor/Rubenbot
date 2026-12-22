@@ -92,7 +92,9 @@ def build_adapters(config: Config):
 
 
 def build_bot(config: Config) -> tuple[RubenBot, LLMClient, MemoryStore]:
-    store = MemoryStore(config.database_path, privacy_enabled=config.privacy.enabled)
+    store = MemoryStore(config.database_path, privacy_enabled=config.privacy.enabled,
+                        fts_mode=('on' if config.memory.fts_enabled
+                                  else 'shadow' if config.memory.fts_shadow else 'off'))
     llm = LLMClient(config.llm, usage_recorder=make_usage_recorder(store))
     persona = load_persona(
         config.persona_path,
@@ -256,7 +258,9 @@ def main(argv: list[str] | None = None) -> int:
         from .web.server import run_webui_standalone
         from .web.state import WebState
 
-        store = MemoryStore(config.database_path, privacy_enabled=config.privacy.enabled)
+        store = MemoryStore(config.database_path, privacy_enabled=config.privacy.enabled,
+                        fts_mode=('on' if config.memory.fts_enabled
+                                  else 'shadow' if config.memory.fts_shadow else 'off'))
         state = WebState(
             config=config,
             store=store,

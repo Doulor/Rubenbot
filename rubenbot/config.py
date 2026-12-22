@@ -442,6 +442,11 @@ class MemoryConfig:
     # recall 工具循环（模型支持 OpenAI 工具调用时生效）
     recall_tool_enabled: bool = True
     recall_tool_max_rounds: int = 2
+    # FTS 全文索引召回：fts_enabled 正式走 FTS 候选；只开 fts_shadow 时
+    # 旧路径出结果、FTS 双跑记对比日志。两者都关则只维护索引不查。
+    # 索引是派生数据，不改存储与保留策略（遗忘口径不变）。
+    fts_enabled: bool = False
+    fts_shadow: bool = True
 
     # ---- 会话滚动摘要（只压缩本会话的对话历史，与跨会话记忆无关）----
     rolling_summary: RollingSummaryConfig = field(default_factory=RollingSummaryConfig)

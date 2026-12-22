@@ -100,6 +100,8 @@ class RubenBot(IngressMixin, VerdictMixin, ContextMixin, GenerationMixin, Delive
         self._ledger_read: set[tuple[str, str]] = set()
         self._recall_checked = False
         self.store.privacy_enabled = config.privacy.enabled
+        self.store.fts_mode = ('on' if config.memory.fts_enabled
+                               else 'shadow' if config.memory.fts_shadow else 'off')
         self.gate = PrivacyGate(store, llm, config.memory) if config.privacy.enabled else None
         self.privacy_commands = PrivacyCommands()
         self.memory_reader = MemoryReader(
@@ -277,6 +279,8 @@ class RubenBot(IngressMixin, VerdictMixin, ContextMixin, GenerationMixin, Delive
         self.memory_reader.config = config.memory
         self.memory_reader.llm = self.llm
         self.store.privacy_enabled = config.privacy.enabled
+        self.store.fts_mode = ('on' if config.memory.fts_enabled
+                               else 'shadow' if config.memory.fts_shadow else 'off')
         self.gate = PrivacyGate(self.store, self.llm, config.memory) if config.privacy.enabled else None
         self.memory_reader.gate = self.gate
         self.memory_reader.index.config = config.memory
@@ -598,6 +602,12 @@ class RubenBot(IngressMixin, VerdictMixin, ContextMixin, GenerationMixin, Delive
             await self.states.maybe_update(now=now)
         except Exception as exc:  # 后台蒸馏失败不影响其余维护
             logger.warning("会话状态蒸馏异常：%s", exc)
+        # FTS 索引维护：存量回填分批推进 + 脏队列排空，不阻塞收消息
+        try:
+            self.store.fts_backfill_step()
+            self.store.fts_drain()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("FTS 索引维护异常：%s", exc)
         self._trim_usage(now)
 
     def _trim_usage(self, now: float) -> None:

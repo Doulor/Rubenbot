@@ -4991,6 +4991,8 @@ function settingsCardSpecs(draft, secrets, pluginsAvailable, observations, histo
             { path: "memory.gate_ask_high_sensitivity", label: "高敏感项进待问队列", kind: "switch", hint: "高敏感跨场合内容是否顺带进待问队列" },
             { path: "memory.recall_tool_enabled", label: "启用 recall 工具", kind: "switch", hint: "模型支持 OpenAI 工具调用时生效" },
             { path: "memory.recall_tool_max_rounds", label: "recall 最多轮数", kind: "number", step: "1", min: 0 },
+            { path: "memory.fts_shadow", label: "FTS 影子对比", kind: "switch", hint: "新旧召回双跑记日志，不影响回复" },
+            { path: "memory.fts_enabled", label: "启用 FTS 召回", kind: "switch", hint: "正式用全文索引找相关旧事" },
           ],
           draft
         ),

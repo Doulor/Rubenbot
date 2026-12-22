@@ -751,7 +751,7 @@ def _validate_memory(section: dict[str, Any], v: _Validator) -> dict[str, Any]:
             number = v.number(section[key], f"memory.{key}", minimum=minimum, maximum=maximum)
             if number is not None:
                 out[key] = float(number)
-    for key in ("gate_ask_high_sensitivity", "recall_tool_enabled"):
+    for key in ("gate_ask_high_sensitivity", "recall_tool_enabled", "fts_enabled", "fts_shadow"):
         if key in section:
             flag = v.boolean(section[key], f"memory.{key}")
             if flag is not None:

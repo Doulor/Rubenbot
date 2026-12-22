@@ -16,13 +16,14 @@ import logging
 import math
 import re
 import time
-import unicodedata
 from functools import partial
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Collection, Iterable, Sequence
 
+from ..llm import log_result
 from ..privacy.gate import OWNER_AUDIENCE, PrivacyGate, ReviewItem
+from .text import jaccard, normalize, tokenize  # noqa: F401  jaccard 对外再导出
 from .timeline import search_timeline
 from .store import (
     SELF_PERSON_ID,
@@ -34,52 +35,6 @@ from .store import (
 )
 
 logger = logging.getLogger(__name__)
-
-_WORD_RE = re.compile(r"[a-zA-Z0-9_]+")
-_CJK_RE = re.compile(r"[㐀-䶿一-鿿]+")
-# 常见虚词/语气词，作为中文 unigram 时不提供信息量
-_STOP_CHARS = set("的了是我你他她它们这那有在和也都就还吗呢吧啊呀哦嗯哈么什怎")
-# 英文停用词
-_STOP_WORDS = {
-    "a", "an", "the", "is", "are", "was", "were", "be", "to", "of", "in", "on",
-    "and", "or", "it", "this", "that", "i", "you", "he", "she", "we", "they",
-}
-
-
-def normalize(text: str) -> str:
-    """全角转半角、转小写、压空白。"""
-    text = unicodedata.normalize("NFKC", text or "").lower()
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def tokenize(text: str) -> list[str]:
-    """字母/数字整词 + 中文 bigram（单字串退化为 unigram）。"""
-    text = normalize(text)
-    tokens: list[str] = []
-    for word in _WORD_RE.findall(text):
-        if word not in _STOP_WORDS:
-            tokens.append(word)
-    for segment in _CJK_RE.findall(text):
-        if len(segment) == 1:
-            if segment not in _STOP_CHARS:
-                tokens.append(segment)
-            continue
-        for i in range(len(segment) - 1):
-            bigram = segment[i : i + 2]
-            if bigram[0] in _STOP_CHARS and bigram[1] in _STOP_CHARS:
-                continue
-            tokens.append(bigram)
-    return tokens
-
-
-def jaccard(a: str, b: str) -> float:
-    """两个句子的 token 集合 Jaccard 相似度。"""
-    ta, tb = set(tokenize(a)), set(tokenize(b))
-    if not ta and not tb:
-        return 1.0
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / len(ta | tb)
 
 
 @dataclass
@@ -1041,17 +996,44 @@ class MemoryReader:
         audience_now: str = "unknown", speaker: str = "", owner_person_ids: Collection[str] = (),
         target_platform: str = "", target_chat_id: str = "", now: float | None = None,
     ) -> str:
-        """按时间和话题深查全部会话；指定了人物时，另附该人的画像与相关事实。"""
+        """按时间和话题深查全部会话；指定了人物时，另附该人的画像与相关事实。
+
+        每次调用记一行结果日志（命中数/耗时/走 FTS 还是旧路/参数长度），
+        不记查询正文——影子期靠它量 recall 调用率与新旧命中差异。
+        """
+        started = time.perf_counter()
+        try:
+            text, hits, reason = await self._recall(
+                person_query, topic, time_range, audience_now=audience_now, speaker=speaker,
+                owner_person_ids=owner_person_ids, target_platform=target_platform,
+                target_chat_id=target_chat_id, now=now)
+        except Exception as exc:
+            log_result(logger, "recall", None, "failed", type(exc).__name__,
+                       ms=round((time.perf_counter() - started) * 1000),
+                       person_chars=len(person_query), topic_chars=len(topic),
+                       range=time_range or "-")
+            raise
+        log_result(logger, "recall", None, "ok" if hits else "empty", reason,
+                   hits=hits, ms=round((time.perf_counter() - started) * 1000),
+                   person_chars=len(person_query), topic_chars=len(topic),
+                   range=time_range or "-")
+        return text
+
+    async def _recall(
+        self, person_query: str = "", topic: str = "", time_range: str = "", *,
+        audience_now: str = "unknown", speaker: str = "", owner_person_ids: Collection[str] = (),
+        target_platform: str = "", target_chat_id: str = "", now: float | None = None,
+    ) -> tuple[str, int, str]:
         now = self.now_fn() if now is None else now
         platform = target_platform or self._platform_of(speaker) or ""
         person_id = self.resolve_person(person_query, platform_hint=platform, viewer=speaker)
         if person_query.strip() and person_id is None:
-            return f"没找到和「{person_query}」对应的人。"
+            return f"没找到和「{person_query}」对应的人。", 0, "person_not_found"
         if self.gate and person_id and person_id == speaker and person_id not in owner_person_ids:
             if audience_now.startswith("group"):
-                return "这个在群里不方便展开，你私聊问我吧。"
+                return "这个在群里不方便展开，你私聊问我吧。", 0, "group_self"
             if audience_now == "private" and not topic and not time_range:
-                return self.self_report(person_id, now=now)
+                return self.self_report(person_id, now=now), 1, "self_report"
 
         since = self._parse_time_range(time_range, now)
         limit = max(1, int(getattr(self.config, "timeline_hit_limit", 6)))
@@ -1073,8 +1055,10 @@ class MemoryReader:
                 candidates = [c for c in candidates if id(c.item) in allowed_ids]
             lines.extend(c.text for c in candidates)
         if not lines:
-            return f"关于 {name}，没有找到可用的相关记忆。"
-        return "\n".join([f"关于 {name} 的记忆：", *lines])
+            return (f"关于 {name}，没有找到可用的相关记忆。", 0,
+                    getattr(self.store, "last_search_path", "legacy"))
+        return ("\n".join([f"关于 {name} 的记忆：", *lines]), len(lines),
+                getattr(self.store, "last_search_path", "legacy"))
 
     def self_report(
         self,

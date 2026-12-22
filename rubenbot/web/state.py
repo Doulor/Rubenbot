@@ -262,6 +262,8 @@ class WebState:
         if self.bot is None:
             # 独立 WebUI 没有 bot.apply_config；同一进程的档位读写也要切换。
             self.store.privacy_enabled = new_config.privacy.enabled
+            self.store.fts_mode = ('on' if new_config.memory.fts_enabled
+                                   else 'shadow' if new_config.memory.fts_shadow else 'off')
         # 记住尚未重启的字段：GET /api/config 会提示，重启后自然清空
         if restart:
             pending = self.extras.setdefault("pending_restart", [])

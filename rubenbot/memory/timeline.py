@@ -15,7 +15,9 @@ digest 的梗概由代码拼接子事件摘要得到——不让模型二次概�
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable
@@ -25,6 +27,7 @@ from datetime import datetime
 from ..adapters.base import MessageEvent
 from ..privacy.gate import OWNER_AUDIENCE, has_high_sensitivity_hint
 from ..privacy.sealing import requests_secrecy
+from . import fts as _fts
 from .owner_statement import is_owner_self_statement
 from .store import BOT_SENDER_ID, SELF_PERSON_ID, Event, MemoryStore, make_person_id
 
@@ -470,22 +473,27 @@ def _text_key(text: str) -> str:
     return ''.join(c for c in normalize(text) if c.isalnum())
 
 
-async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: MessageEvent | None = None,
-                          exclude_texts: Iterable[str] = (), exclude_raw_ids: Iterable[int | None] = (),
-                          raw_only: bool = False, mentioned: Iterable[str] = (),
-                          person_id: str | None = None, since: float | None = None,
-                          limit: int = 8, allow: AllowBatch | None = None,
-                          now: float | None = None) -> list[TimelineEntry]:
-    """跨全时间线查人名和话题。不给话题的主动 recall 按时间列出，不截为近 24h。"""
+async def _filter_hits(candidates, *, omitted, visible_ids, allow, limit):
+    """候选过排除/去重/隐私审查后取前 limit 条；新旧两路共用。"""
+    result: list[TimelineEntry] = []
+    seen = set()
+    pool = [e for e in candidates
+            if not (e.kind == 'raw' and e.id in visible_ids)
+            and _text_key(e.text) not in omitted]
+    for e in (await allow(pool) if allow and pool else pool):
+        # 同一句被不同人说过，不能把甲的证词归给乙。
+        key = (e.person_id, _text_key(e.excerpt()))
+        if key not in seen:
+            result.append(e)
+            seen.add(key)
+        if len(result) == limit:
+            break
+    return result
+
+
+async def _search_legacy(store, query, *, exclude_chat, omitted, visible_ids,
+                         raw_only, mentioned, person_id, since, limit, allow, now):
     terms = _query_terms(query)
-    mentioned = tuple(mentioned)
-    if limit <= 0 or (not terms and not mentioned and (raw_only or query.strip())):
-        return []
-    now = time.time() if now is None else now
-    omitted = {_text_key(text) for text in exclude_texts}
-    visible_ids = set(exclude_raw_ids)
-    if exclude_chat:
-        omitted.update(_text_key(t) for t in (exclude_chat.text, *query.splitlines()))
     result: list[TimelineEntry] = []
     seen = set()
     offset = 0
@@ -497,7 +505,6 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
         candidates = [e for e in page if not (e.kind == 'raw' and e.id in visible_ids)
                       and _text_key(e.text) not in omitted]
         for e in (await allow(candidates) if allow and candidates else candidates):
-            # 同一句被不同人说过，不能把甲的证词归给乙。
             key = (e.person_id, _text_key(e.excerpt()))
             if key not in seen:
                 result.append(e)
@@ -507,6 +514,166 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
         if len(page) < _PAGE:
             return result
         offset += len(page)
+
+
+def _fts_entries(store, query, *, exclude_chat, raw_only, mentioned, person_id, since, now):
+    """FTS 候选回源表取正文并重排；无可用查询词/无候选返回空列表。"""
+    from .normalize import expand_query
+    from .text import normalize
+
+    expr = _fts.match_expr(expand_query(query))
+    if expr is None or not store.fts_available:
+        return []
+    # 检索前顺手排空一小批脏队列，刚说的话不用等维护循环（5 分钟）才可查
+    store.fts_drain(limit=200)
+    with store._lock:
+        cand = _fts.candidates(store._conn, expr, limit=256)
+    if not cand:
+        return []
+    bm25 = {(kind, ref_id): score for kind, ref_id, score in cand}
+    raw_ids = [ref_id for kind, ref_id, _ in cand if kind == 'raw']
+    event_ids = [] if raw_only else [ref_id for kind, ref_id, _ in cand if kind == 'event']
+    entries: dict[tuple[str, int], tuple[TimelineEntry, float]] = {}
+    with store._lock:
+        if raw_ids:
+            rows = store._conn.execute(
+                """SELECT r.*, COALESCE(NULLIF(r.sender_name,''), NULLIF(p.display_name,''), r.sender_id) speaker,
+                          COALESCE(i.name,'') chat_name
+                   FROM raw_messages r
+                   LEFT JOIN people p ON p.person_id=r.platform||':'||r.sender_id
+                   LEFT JOIN identity_cache i ON i.platform=r.platform AND i.object_id=r.chat_id
+                        AND i.group_id='' AND i.kind=CASE r.chat_type WHEN 'group' THEN 'group'
+                        WHEN 'private' THEN 'user' ELSE '' END
+                   WHERE r.id IN (SELECT value FROM json_each(?))""",
+                (json.dumps(raw_ids),),
+            ).fetchall()
+            for r in rows:
+                if (r['chat_type'] not in ('private', 'group') or not r['sender_id']
+                        or r['sender_id'].startswith('__') or not r['text']):
+                    continue
+                entry = TimelineEntry(
+                    'raw', r['id'], r['platform'], r['chat_type'], r['chat_id'], r['chat_name'],
+                    f"{r['platform']}:{r['sender_id']}", r['speaker'], r['text'], r['ts'],
+                    'private' if r['chat_type'] == 'private' else f"group:{r['chat_id']}",
+                    'normal', r['id'], bool(r['entity_blocked']))
+                entries[('raw', r['id'])] = (entry, 0.1)
+        if event_ids:
+            rows = store._conn.execute(
+                """SELECT e.*, COALESCE(NULLIF(r.sender_name,''), NULLIF(p.display_name,''), e.person_id) speaker,
+                          COALESCE(i.name,'') chat_name, COALESCE(r.entity_blocked,0) blocked,
+                          r.chat_type raw_chat_type
+                   FROM events e
+                   LEFT JOIN people p ON p.person_id=e.person_id
+                   LEFT JOIN raw_messages r ON r.id=e.source_raw_id
+                        AND r.platform||':'||r.chat_id=e.source_chat
+                   LEFT JOIN identity_cache i
+                        ON i.platform=substr(e.source_chat,1,instr(e.source_chat,':')-1)
+                        AND i.object_id=substr(e.source_chat,instr(e.source_chat,':')+1)
+                        AND i.group_id='' AND i.kind=CASE COALESCE(NULLIF(e.source_chat_type,''),
+                            r.chat_type, CASE WHEN e.audience LIKE 'group:%' THEN 'group'
+                            WHEN e.audience='private' THEN 'private' ELSE 'unknown' END)
+                            WHEN 'group' THEN 'group' WHEN 'private' THEN 'user' ELSE '' END
+                   WHERE e.id IN (SELECT value FROM json_each(?)) AND e.compressed=0
+                         AND e.person_id<>'self' AND e.summary<>''""",
+                (json.dumps(event_ids),),
+            ).fetchall()
+            for r in rows:
+                platform = r['source_chat'].partition(':')[0] if ':' in r['source_chat'] else ''
+                chat_type = (r['source_chat_type'] or r['raw_chat_type']
+                             or ('group' if r['audience'].startswith('group:')
+                                 else 'private' if r['audience'] == 'private' else 'unknown'))
+                entry = TimelineEntry(
+                    'event', r['id'], platform, chat_type,
+                    r['source_chat'].partition(':')[2], r['chat_name'],
+                    r['person_id'], r['speaker'], r['summary'], r['ts'], r['audience'],
+                    r['sensitivity'], r['source_raw_id'], bool(r['blocked']))
+                entries[('event', r['id'])] = (entry, float(r['salience']))
+    phrase = normalize(_FILLER.sub(' ', query)).strip()
+    mentioned_set = set(mentioned)
+    scored = []
+    for (kind, ref_id), (entry, salience) in entries.items():
+        if entry.ts > now or (since is not None and entry.ts < since):
+            continue
+        if person_id and entry.person_id != person_id:
+            continue
+        if exclude_chat and entry.platform == exclude_chat.platform \
+                and entry.chat_id == str(exclude_chat.chat_id) \
+                and entry.chat_type in (exclude_chat.chat_type, 'unknown'):
+            continue
+        age_days = max(0.0, (now - entry.ts) / 86400)
+        score = min(5.0, -bm25[(kind, ref_id)] * 10)
+        score += 1.5 * math.exp(-age_days / 14) + salience
+        if entry.person_id in mentioned_set:
+            score += 8
+        if len(phrase) >= 2 and phrase in normalize(entry.text):
+            score += 3
+        scored.append((score, entry.ts, entry.id, entry))
+    scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    return [entry for _, _, _, entry in scored]
+
+
+async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: MessageEvent | None = None,
+                          exclude_texts: Iterable[str] = (), exclude_raw_ids: Iterable[int | None] = (),
+                          raw_only: bool = False, mentioned: Iterable[str] = (),
+                          person_id: str | None = None, since: float | None = None,
+                          limit: int = 8, allow: AllowBatch | None = None,
+                          now: float | None = None) -> list[TimelineEntry]:
+    """跨全时间线查人名和话题。不给话题的主动 recall 按时间列出，不截为近 24h。
+
+    FTS 模式（store.fts_mode）：off 走旧 instr 路径；shadow 旧路径出结果、
+    FTS 只跑候选记对比日志；on 走 FTS 候选（回填未完成/无候选/单字查询
+    回退旧路径）。隐私审查、去重、预算三路一致。
+    """
+    terms = _query_terms(query)
+    mentioned = tuple(mentioned)
+    if limit <= 0 or (not terms and not mentioned and (raw_only or query.strip())):
+        return []
+    now = time.time() if now is None else now
+    omitted = {_text_key(text) for text in exclude_texts}
+    visible_ids = set(exclude_raw_ids)
+    if exclude_chat:
+        omitted.update(_text_key(t) for t in (exclude_chat.text, *query.splitlines()))
+    mode = getattr(store, 'fts_mode', 'off')
+    if mode == 'on' and store.fts_ready:
+        started = time.perf_counter()
+        try:
+            pool = _fts_entries(store, query, exclude_chat=exclude_chat, raw_only=raw_only,
+                                mentioned=mentioned, person_id=person_id, since=since, now=now)
+        except Exception as exc:  # noqa: BLE001 - 索引异常不能带死召回
+            logger.warning("FTS 召回异常，回退旧路径：%s", exc)
+            pool = []
+        if pool:
+            hits = await _filter_hits(pool, omitted=omitted, visible_ids=visible_ids,
+                                      allow=allow, limit=limit)
+            if hits:
+                store.last_search_path = 'fts'
+                logger.debug("fts recall hits=%d pool=%d ms=%.1f",
+                             len(hits), len(pool), (time.perf_counter() - started) * 1000)
+                return hits
+    started = time.perf_counter()
+    store.last_search_path = 'shadow' if mode == 'shadow' else 'legacy'
+    result = await _search_legacy(
+        store, query, exclude_chat=exclude_chat, omitted=omitted, visible_ids=visible_ids,
+        raw_only=raw_only, mentioned=mentioned, person_id=person_id, since=since,
+        limit=limit, allow=allow, now=now)
+    if mode == 'shadow' and store.fts_available and query.strip():
+        # 影子对比只比候选 id，不重复跑隐私审查（审查有记裁定等副作用）
+        try:
+            fts_started = time.perf_counter()
+            pool = _fts_entries(store, query, exclude_chat=exclude_chat, raw_only=raw_only,
+                                mentioned=mentioned, person_id=person_id, since=since, now=now)
+            fts_ids = [f'{e.kind}:{e.id}' for e in pool
+                       if not (e.kind == 'raw' and e.id in visible_ids)
+                       and _text_key(e.text) not in omitted][:limit]
+            legacy_ids = [f'{e.kind}:{e.id}' for e in result]
+            logger.info(
+                "fts shadow: legacy=%s fts=%s overlap=%d legacy_ms=%.1f fts_ms=%.1f ready=%s",
+                legacy_ids, fts_ids, len(set(legacy_ids) & set(fts_ids)),
+                (fts_started - started) * 1000,
+                (time.perf_counter() - fts_started) * 1000, store.fts_ready)
+        except Exception as exc:  # noqa: BLE001 - 影子对比不能影响回复
+            logger.warning("FTS 影子对比异常：%s", exc)
+    return result
 
 
 # 敏感度比较：sealed 最高

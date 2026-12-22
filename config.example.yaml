@@ -119,6 +119,8 @@ memory:
   gate_ask_high_sensitivity: true # 高敏感跨场合项是否进待问队列
   recall_tool_enabled: true      # 模型支持工具调用时开放 recall 工具
   recall_tool_max_rounds: 2      # recall 工具循环最多几轮
+  fts_shadow: true               # FTS 全文索引影子对比：新旧召回双跑记日志，不影响回复
+  fts_enabled: false             # 正式用 FTS 全文索引召回；关时用旧逐词匹配。索引不改存储与遗忘口径
   # 会话滚动摘要：把本会话的早期对话压成五段式摘要，prompt 里放「摘要 + 近期原文」
   rolling_summary:
     enabled: true                # 总开关；关闭后上下文组装与以前一致

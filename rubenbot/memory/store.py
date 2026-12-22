@@ -16,6 +16,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from . import fts as _fts
+
 # 系统/工具条目（不是用户真实发言）的 sender_id 前缀；bot 自己的消息
 # ``__bot__`` 算真实消息，不在此列。窗口按真实消息计时会用到。
 SYSTEM_SENDER_PREFIX = "__"
@@ -671,8 +673,13 @@ class ProfileEvidenceInUse(ValueError):
 class MemoryStore:
     """所有 SQLite 读写的唯一入口。"""
 
-    def __init__(self, path: str | Path = ":memory:", *, privacy_enabled: bool = False):
+    def __init__(self, path: str | Path = ":memory:", *, privacy_enabled: bool = False,
+                 fts_mode: str = "shadow"):
         self.privacy_enabled = privacy_enabled
+        # FTS 召回模式：off 只维护索引不查、shadow 双跑记日志、on 正式走 FTS
+        self.fts_mode = fts_mode if fts_mode in ("off", "shadow", "on") else "shadow"
+        self.fts_available = False
+        self.last_search_path = 'legacy'  # 最近一次时间线检索走的路，供 recall 日志
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -705,6 +712,8 @@ class MemoryStore:
                     WHERE source_raw_id IS NOT NULL""")
             if "chat_type" not in {row[1] for row in self._conn.execute("PRAGMA table_info(gateway_audit)")}:
                 self._conn.execute("ALTER TABLE gateway_audit ADD COLUMN chat_type TEXT NOT NULL DEFAULT ''")
+            # FTS 索引表与脏队列触发器（派生数据；无 FTS5 时自动回退旧召回）
+            self.fts_available = _fts.ensure_schema(self._conn)
             self._conn.commit()
             if not self.get_meta('sealing:backfilled:v1'):
                 self._backfill_seals()
@@ -756,6 +765,60 @@ class MemoryStore:
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    # ------------------------------------------------------------------
+    # FTS 全文索引（派生数据，只优化召回；见 memory/fts.py）
+    # ------------------------------------------------------------------
+
+    def fts_drain(self, *, limit: int = 500) -> int:
+        """排空一批索引脏队列；维护循环与检索前顺手调用。"""
+        if not self.fts_available:
+            return 0
+        with self._lock:
+            done = _fts.drain(self._conn, limit=limit)
+            self._conn.commit()
+            return done
+
+    def fts_backfill_step(self, *, limit: int = 1000) -> bool:
+        """存量回填一步：排队 + 排空；返回回填是否已完成。"""
+        if not self.fts_available or self.get_meta("fts:backfilled:v1"):
+            return self.fts_available
+        budget = limit
+        while budget > 0:
+            with self._lock:
+                after = {
+                    kind: int(self.get_meta(f"fts:backfill:{kind}", "0") or 0)
+                    for kind in ("raw", "event", "memory")
+                }
+                enqueued, after = _fts.enqueue_missing(self._conn, after, limit=budget)
+                for kind, mark in after.items():
+                    self._conn.execute(
+                        "INSERT INTO meta(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (f"fts:backfill:{kind}", str(mark)),
+                    )
+                self._conn.commit()
+            if enqueued == 0:
+                break
+            budget -= enqueued
+            self.fts_drain(limit=limit)
+        self.fts_drain(limit=limit)
+        if enqueued == 0 and not self._fts_dirty_count():
+            self.set_meta("fts:backfilled:v1", "1")
+            return True
+        return False
+
+    def _fts_dirty_count(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM memory_fts_dirty"
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+    @property
+    def fts_ready(self) -> bool:
+        """索引可用且存量回填完成；未完成时正式召回走旧路径。"""
+        return self.fts_available and bool(self.get_meta("fts:backfilled:v1"))
 
     # ------------------------------------------------------------------
     # identity_cache
@@ -2866,6 +2929,9 @@ class MemoryStore:
                 counts['decisions'] = self._conn.execute(
                     'DELETE FROM decision_log WHERE platform=? AND sender_id=?', (platform, sender)
                 ).rowcount
+                if self.fts_available:
+                    # 清空是真删：索引行在同一事务里同步清，不走异步脏队列
+                    _fts.purge_person(self._conn, person_id, platform, sender)
                 counts["raw_messages"] = self._conn.execute(
                     "DELETE FROM raw_messages WHERE platform=? AND sender_id=?", (platform, sender)
                 ).rowcount
