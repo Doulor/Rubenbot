@@ -279,7 +279,7 @@ SnowLuma 适配器（OneBot v11）：
 4. **策划与否决**：收到查看机会才进入策划；依据门和发送前复核见下节，生成后仍允许用否决标记静默。
 5. **可观测**：`decision_log` 记录回/不回、原因、硬触发类型，以及适用的护栏、有效查看概率、策划结论与依据；有明确指向时另记 `factors.addressing`（含折扣明细），发送前复核压下草稿时记 `factors.paraphrase`（触发消息 id 与判定结果），生成前分类时记 `factors.reply_gate`（类别、模型、耗时与用量）。消息被插件 `on_message` 拦截时记 `reason = plugin_intercept:<插件名>`，`factors` 带插件名与被拦截的流水 id——入库了却没进裁定的消息必须可查，不静默丢。冷场主动开口另按 `proactive` 配置评分。
 
-进入策划不等于已回复。决策行保留 `factors.planner`、`expression_decision` 和适用的 `planner_override`；回复投递另记 `factors.delivery`。`status` 为 `sent`（全发出）、`partial`（有成有败）、`send_failed`（未发出）或 `superseded`（首稿被新输入替代，重裁另记一行）。`sent_parts` / `failed_parts` 按实际成功 / 失败的消息段计，未尝试的不计；`raw_ids` 按发送顺序指向本地出站流水，不是平台消息号。`reason_code` 只用固定原因码，不存异常原文或草稿。进入投递的回复至少发出一段才记 `should_reply=1`；普通回复的发送后钩子每轮至多一次，只接收已发段。Web 引文即使成功也不交给钩子。明确拒发的非好友私聊不续发剩余段。
+进入策划不等于已回复。决策行保留 `factors.planner`、`expression_decision` 和适用的 `planner_override`；回复投递另记 `factors.delivery`。`status` 为 `sent`（全发出）、`partial`（有成有败）、`send_failed`（未发出）或 `superseded`（首稿被新输入替代，重裁另记一行）。`sent_parts` / `failed_parts` 按实际成功 / 失败的消息段计，未尝试的不计；`raw_ids` 按发送顺序指向本地出站流水，不是平台消息号。`reason_code` 只用固定原因码，不存异常原文或草稿。发送失败的运行日志另带安全诊断字段（异常类型、HTTP 状态、平台错误码、API 阶段），错误原文、token 与平台正文不进日志。进入投递的回复至少发出一段才记 `should_reply=1`；普通回复的发送后钩子每轮至多一次，只接收已发段。Web 引文即使成功也不交给钩子。明确拒发的非好友私聊不续发剩余段。
 
 `factors.planner.reason` 只记模型给出的简短理由，普通与「操作电脑」共用同一解析。程序归因另存 `result_code`：`ok` 为正常解析；`http_<状态码>`、`timeout`、`budget_exceeded`、`invalid_response`、`request_failed` 区分请求层问题；`invalid_json`、`plan_too_long`、`invalid_structure`、`missing_intent` / `invalid_intent`、`missing_basis` / `invalid_basis`、`missing_speak` / `invalid_speak`、`missing_reason` / `invalid_reason` 区分策划文本问题。单独的否决标记记 `veto_marker`，不冒充模型理由。依据门和顶层裁定口径不变。
 
