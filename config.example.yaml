@@ -176,6 +176,7 @@ computer:
   max_task_rounds: 8           # 机主操作的工具轮数（1–16，默认 8）；查资料+写文件+发文件要 5–7 轮，太小会在交付前耗尽；recall_tool_max_rounds 为 0 时仍关闭全部工具循环
   sandbox_quota_mb: 100        # 每位访客的沙盒容量（MiB），范围 1–10240
   command_timeout_seconds: 60  # 单次命令时限（秒），范围 1–600
+  fetch_timeout_seconds: 20    # 抓网页时限（秒），范围 1–120；真机走环境代理，访客直连公网
   output_limit_bytes: 32768    # 输出字节数上限，范围 32–1048576
 
 # MCP 客户端：可选安装 pip install -e '.[mcp]'；只配置可信服务器。

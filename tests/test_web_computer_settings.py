@@ -52,7 +52,8 @@ def test_form_round_trip_preserves_omissions_and_clears_list(web):
     assert response.status_code == 200, response.text
     assert response.json()["applied"] == ["computer"]
     expected = {"enabled": True, "whitelist": ["telegram:123"], "command_timeout_seconds": 20,
-                "sandbox_quota_mb": 25, "output_limit_bytes": 4096, "max_task_rounds": 5}
+                "sandbox_quota_mb": 25, "output_limit_bytes": 4096, "max_task_rounds": 5,
+                    "fetch_timeout_seconds": 20}
     assert asdict(Config.load(state.config_path).computer) == expected
     assert response.json()["structured"]["computer"] == expected
     assert client.put("/api/config", json={"config": {"computer": {"whitelist": []}}}).status_code == 200

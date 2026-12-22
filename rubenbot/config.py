@@ -1262,6 +1262,7 @@ COMPUTER_LIMITS = {
     "max_task_rounds": (1, 16),
     "sandbox_quota_mb": (1, 10240),
     "command_timeout_seconds": (1, 600),
+    "fetch_timeout_seconds": (1, 120),
     "output_limit_bytes": (32, 1048576),
 }
 
@@ -1276,6 +1277,8 @@ class ComputerConfig:
     max_task_rounds: int = 8
     sandbox_quota_mb: int = 100
     command_timeout_seconds: int = 60
+    # 抓网页单独上限：共用命令的 60 秒会让一个死站拖满整轮，20 秒够慢站。
+    fetch_timeout_seconds: int = 20
     output_limit_bytes: int = 32768
 
     @classmethod

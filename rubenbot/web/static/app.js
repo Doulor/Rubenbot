@@ -5041,6 +5041,7 @@ function settingsCardSpecs(draft, secrets, pluginsAvailable, observations, histo
           { path: "computer.max_task_rounds", label: "机主操作最多轮数", kind: "number", step: "1", min: 1, max: 16 },
           { path: "computer.sandbox_quota_mb", label: "每位访客的容量（MiB）", kind: "number", step: "1", min: 1, max: 10240 },
           { path: "computer.command_timeout_seconds", label: "命令超时（秒）", kind: "number", step: "1", min: 1, max: 600 },
+          { path: "computer.fetch_timeout_seconds", label: "抓网页超时（秒）", kind: "number", step: "1", min: 1, max: 120 },
           { path: "computer.output_limit_bytes", label: "输出上限（字节）", kind: "number", step: "1", min: 32, max: 1048576 },
         ], draft),
       }),

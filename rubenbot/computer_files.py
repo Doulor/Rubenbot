@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Mapping
 
+from .computer_errors import fatal
+
 
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _MARKER = "\n[输出已截断]".encode()
@@ -43,7 +45,7 @@ class ComputerFiles:
             raise ValueError("路径无效")
         p = Path(path)
         if p.is_absolute() or '..' in p.parts:
-            raise ValueError("访客只允许工作区内的相对路径")
+            raise fatal("访客只允许工作区内的相对路径")
         return p.parts
 
     @contextmanager

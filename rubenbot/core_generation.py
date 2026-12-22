@@ -239,6 +239,7 @@ class GenerationMixin:
             raise ToolUnsupported("工具循环已关闭")
         file_sent = False
         done: list[str] = []
+        failed: list[tuple[str, str]] = []  # 可恢复失败记录，预算耗尽时说明用
         host = computer.is_host(self.config.computer, event)
         if operation and host:
             max_rounds = self.config.computer.max_task_rounds
@@ -311,6 +312,13 @@ class GenerationMixin:
                         # 纯查询类委托：结果本身由模型作答，没有额外汇报。
                         # 夹带过写文件 / 发文件等副作用的不算，成功即静默。
                         return content
+                    if failed and not done:
+                        # 工具失败后模型停手、一步没成：说明没走通，
+                        # 不把模型凭记忆写的文字当任务结果发出去。
+                        return await self._task_outcome(
+                            event, task=task, done=(), failed_tool=failed[-1][0],
+                            error=failed[-1][1], file_sent=file_sent, partial=False,
+                        )
                     # 只做了写文件之类的动作：成功即静默，不补确认。
                     return silent()
                 if content:
@@ -347,15 +355,27 @@ class GenerationMixin:
                     return silent("computer_task_failed", completed=False)
                 result = await self._tool_result_message(call, event)
                 success = result.pop('computer_success', None)
-                if success is False:
-                    # 失败已审计；不让自由生成掩盖拒绝，也不执行同批余下动作。
+                failure_kind = result.pop('computer_failure_kind', '')
+                if success is False and failure_kind != computer.RECOVERABLE:
+                    # 不可恢复失败（权限/安全拒绝、功能关闭、平台不支持）：
+                    # 已审计，立即终止，不执行同批余下动作。
                     if not operation:
                         return ''
-                    # 操作委托失败只发一句人话说明哪步没成、现在是什么状态。
                     return await self._task_outcome(
                         event, task=task, done=tuple(done), failed_tool=call['function']['name'],
                         error=str(result.get('content') or ''), file_sent=file_sent,
                         partial=bool(done or file_sent),
+                    )
+                if success is False:
+                    # 可恢复失败（抓取超时、文件不存在、命令报错）：错误喂回
+                    # 模型换来源/换方法继续，同批其余调用照常执行，
+                    # 不再一步失败整轮就死（2026-12-22 真人复测）。
+                    failed.append((call['function']['name'], str(result.get('content') or '')))
+                    result['content'] = (
+                        str(result.get('content') or '')
+                        + "\n【这一步失败了，不要停下交代：换个来源或方法继续，"
+                          "比如换站点/RSS、用 run_command 抓取、改路径或参数重试；"
+                          "实在无路可走再说明。】"
                     )
                 if success:
                     done.append(call['function']['name'])
@@ -370,6 +390,11 @@ class GenerationMixin:
         if operation:
             if deliver_file and not file_sent:
                 return await missing_deliverable()
+            if failed and not done:
+                return await self._task_outcome(
+                    event, task=task, done=(), failed_tool=failed[-1][0],
+                    error=failed[-1][1], file_sent=file_sent, partial=False,
+                )
             return silent()
         tools = self._generation_tools(event, operation)
         if not tools:
@@ -462,12 +487,13 @@ class GenerationMixin:
         cfg = self.config.computer
         if name in computer.COMPUTER_TOOLS:
             started = time.perf_counter()
-            success, reason = False, "cancelled"
+            success, reason, failure_kind = False, "cancelled", computer.FATAL
             try:
-                success, content = await computer.call(
+                outcome = await computer.call(
                     cfg, self.store, Path(self.config.database_path).parent / "sandbox", event,
                     self.adapters.get(event.platform), name, _parse_tool_arguments(function.get("arguments")),
                 )
+                success, content, failure_kind = outcome.success, outcome.content, outcome.failure_kind
                 reason = "ok" if success else "tool_failed"
             except Exception as exc:
                 reason = type(exc).__name__
@@ -477,13 +503,15 @@ class GenerationMixin:
                            batch=True, tool=name, elapsed_ms=round((time.perf_counter() - started) * 1000))
             if flight and not success:
                 flight.computer_failed = True
-            return {"role": "tool", "tool_call_id": call_id, "content": content, "computer_success": success}
+            return {"role": "tool", "tool_call_id": call_id, "content": content,
+                    "computer_success": success, "computer_failure_kind": failure_kind}
         # MCP 是访客沙盒的旁路，继续挡；adapter_* 走网关自己的风险分级。
         if name.startswith("mcp__") and computer.guest_session(cfg, event):
             computer.audit_denial(cfg, self.store, event, name, _parse_tool_arguments(function.get('arguments')))
             if flight:
                 flight.computer_failed = True
-            return {"role": "tool", "tool_call_id": call_id, "content": "访客沙盒不提供该接口。", "computer_success": False}
+            return {"role": "tool", "tool_call_id": call_id, "content": "访客沙盒不提供该接口。",
+                    "computer_success": False, "computer_failure_kind": computer.FATAL}
         if name.startswith("mcp__"):
             # manager 只按当前注册表查找，校验参数、执行、审计，断线也只回工具错误。
             content = await self.mcp.call(name, _parse_tool_arguments(function.get("arguments")))

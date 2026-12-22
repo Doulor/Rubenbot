@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 
 import httpx
 
+from .computer_errors import fatal
 from .http_body import read_compressed_body
 
 _MAX_REDIRECTS = 5
@@ -30,7 +31,7 @@ async def pinned_public_url(url: httpx.URL) -> httpx.URL:
     """为出站请求固定已核验的公网地址；调用端保留原始 Host 与 TLS 域名。"""
     host = url.raw_host.decode("ascii")
     if "%" in host:
-        raise ValueError("访客不能使用带区域标识的地址")
+        raise fatal("访客不能使用带区域标识的地址")
     answers = await asyncio.get_running_loop().getaddrinfo(
         host, url.port or (443 if url.scheme == "https" else 80), type=socket.SOCK_STREAM,
     )
@@ -38,7 +39,7 @@ async def pinned_public_url(url: httpx.URL) -> httpx.URL:
         raise ValueError("域名没有可用地址")
     addresses = [ipaddress.ip_address(addr[0]) for _, _, _, _, addr in answers]
     if not all(_public(ip) for ip in addresses):
-        raise ValueError("访客仅可访问公网地址")
+        raise fatal("访客仅可访问公网地址")
     return url.copy_with(host=str(addresses[0]))
 
 
@@ -112,39 +113,68 @@ async def _body(response: httpx.Response, output_limit: int) -> str:
     return encoded[:output_limit - len(marker.encode())].decode(errors="ignore") + marker
 
 
-async def fetch_url(url: str, *, sandbox: bool, output_limit: int, timeout: float) -> str:
+async def fetch_url(url: str, *, sandbox: bool, output_limit: int, timeout: float,
+                    use_proxy: bool | None = None) -> str:
     """电脑工具只需要正文，不把跳转目标当成消息的一部分。"""
-    _, text = await fetch_page(url, sandbox=sandbox, output_limit=output_limit, timeout=timeout)
+    _, text = await fetch_page(url, sandbox=sandbox, output_limit=output_limit,
+                               timeout=timeout, use_proxy=use_proxy)
     return text
 
 
 async def fetch_page(url: str, *, sandbox: bool, output_limit: int, timeout: float,
-                     text_only: bool = False) -> tuple[str, str]:
-    """返回重定向后的实际出处和正文；DNS、跳转和读取共用一次超时。"""
+                     text_only: bool = False, use_proxy: bool | None = None) -> tuple[str, str]:
+    """返回重定向后的实际出处和正文；DNS、跳转和读取共用一次超时。
+
+    访客（sandbox）永远无代理 + 每跳 pin 公网 IP，防 SSRF 不变；机主真机
+    抓取走进程环境代理（HTTP(S)_PROXY/NO_PROXY，如本机 clash），直连国外
+    站点被掐时不至于整轮超时。``use_proxy`` 只供测试显式指定，默认按
+    sandbox 推导。
+    """
     if output_limit <= 0 or timeout <= 0:
         raise ValueError("抓取限额必须为正数")
     if len(url) > _MAX_URL:
         raise ValueError("网页地址过长")
+    if use_proxy is None:
+        use_proxy = not sandbox
     try:
         async with asyncio.timeout(timeout):
             target = httpx.URL(url)
-            # 直接使用无代理传输：不读环境代理、不带 cookie、不自动重定向。
             # 不复用连接，避免两个域名解析到同一 IP 时复用对方的 TLS 会话。
-            async with httpx.AsyncHTTPTransport(
-                trust_env=False, verify=True, limits=httpx.Limits(max_keepalive_connections=0),
-            ) as transport:
+            # 访客用无代理传输并 pin 地址；机主用读环境代理的客户端，
+            # 目标就是原域名，不 pin、不伪造 Host。
+            if use_proxy:
+                client = httpx.AsyncClient(
+                    trust_env=True, verify=True, follow_redirects=False,
+                    limits=httpx.Limits(max_keepalive_connections=0),
+                )
+                send = client.send
+                closer = client.aclose
+            else:
+                transport = httpx.AsyncHTTPTransport(
+                    trust_env=False, verify=True,
+                    limits=httpx.Limits(max_keepalive_connections=0),
+                )
+                send = transport.handle_async_request
+                closer = transport.aclose
+            try:
                 for hop in range(_MAX_REDIRECTS + 1):
                     if (target.scheme not in {"http", "https"} or not target.raw_host
                             or target.userinfo or len(str(target)) > _MAX_URL
                             or (target.port is not None and not 1 <= target.port <= 65535)):
                         raise ValueError("需要不含登录凭据的 HTTP(S) 网页地址")
-                    destination = await pinned_public_url(target) if sandbox else target
-                    request = httpx.Request(
-                        "GET", destination,
-                        headers={b"Host": target.netloc, b"Accept-Encoding": b"gzip, deflate"},
-                        extensions={"sni_hostname": target.raw_host.decode("ascii")},
-                    )
-                    response = await transport.handle_async_request(request)
+                    if use_proxy:
+                        request = httpx.Request(
+                            "GET", target,
+                            headers={"Accept-Encoding": "gzip, deflate"},
+                        )
+                    else:
+                        destination = await pinned_public_url(target) if sandbox else target
+                        request = httpx.Request(
+                            "GET", destination,
+                            headers={b"Host": target.netloc, b"Accept-Encoding": b"gzip, deflate"},
+                            extensions={"sni_hostname": target.raw_host.decode("ascii")},
+                        )
+                    response = await send(request, stream=True) if use_proxy else await send(request)
                     try:
                         if response.status_code in {301, 302, 303, 307, 308}:
                             location = response.headers.get("location")
@@ -160,8 +190,10 @@ async def fetch_page(url: str, *, sandbox: bool, output_limit: int, timeout: flo
                         return str(target), await _body(response, output_limit)
                     finally:
                         await response.aclose()
+            finally:
+                await closer()
     except TimeoutError:
         raise ValueError("网页抓取超时") from None
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, UnicodeError):
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, UnicodeError, ImportError):
         # 不把含查询参数、重定向凭据或网络环境细节的异常交给模型。
         raise ValueError("网页地址无效或连接失败") from None
