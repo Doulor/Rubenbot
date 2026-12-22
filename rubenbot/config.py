@@ -1272,7 +1272,8 @@ class ComputerConfig:
 
     enabled: bool = False
     whitelist: list[str] = field(default_factory=lambda: ["console:console:me"])
-    max_task_rounds: int = 4
+    # 默认 8：查资料+写文件+发文件这类委托天然要 5–7 轮，4 轮会在交付前耗尽。
+    max_task_rounds: int = 8
     sandbox_quota_mb: int = 100
     command_timeout_seconds: int = 60
     output_limit_bytes: int = 32768
