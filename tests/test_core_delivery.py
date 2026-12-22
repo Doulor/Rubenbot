@@ -103,3 +103,27 @@ def test_sticker_delivery_has_local_raw_id(config, store, monkeypatch):
     assert log['factors']['delivery'] == {
         'status': 'sent', 'sent_parts': 1, 'failed_parts': 0, 'raw_ids': [outbound.id], 'reason_code': '',
     }
+
+
+@pytest.mark.parametrize('exc, expected', [
+    # Telegram 适配器收敛后的安全格式：stage/status/内层异常类型都要进日志
+    (RuntimeError('stage=sendMessage status=502 error=ConnectError'),
+     ['api_stage=sendMessage', 'http_status=502', 'exc_type=ConnectError']),
+    # QQ 官方 QQAPIError 的结构化 code/status；message 原文不进日志
+    (type('QQAPIError', (RuntimeError,), {'code': 11244, 'status': 403})('私密错误原文'),
+     ['http_status=403', 'error_code=11244', 'exc_type=QQAPIError']),
+    # 普通异常只记类型名，原文（可能带 token）绝不落日志
+    (RuntimeError('https://api.telegram.org/botSECRET/sendMessage 私密错误原文'),
+     ['exc_type=RuntimeError']),
+])
+def test_send_failure_logs_safe_diagnostics(config, store, monkeypatch, caplog, exc, expected):
+    bot, adapter = make_bot(config, store, ScriptedLLM())
+    monkeypatch.setattr(adapter, 'send', AsyncMock(side_effect=exc))
+    caplog.set_level('INFO', logger='rubenbot.core')
+
+    result = asyncio.run(bot.send_reply(private_event(), '在呢'))
+
+    assert result.status == 'send_failed' and result.reason_code == 'adapter_error'
+    for field in expected:
+        assert field in caplog.text
+    assert '私密错误原文' not in caplog.text and 'SECRET' not in caplog.text
