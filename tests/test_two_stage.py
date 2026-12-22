@@ -79,7 +79,7 @@ def test_default_flow_still_plans_private_reply(config, store):
     asyncio.run(bot.handle_event(private_event()))
     assert adapter.texts == ["在的"]
     assert [c["task"] for c in llm.calls] == ["gen_stage1", "gen_stage2"]
-    assert [c["role"] for c in llm.calls] == ["fast", "chat"]
+    assert [c["role"] for c in llm.calls] == ["fast", "reply"]
 
 
 def test_invalid_plan_in_direct_reply_carries_uncertainty(config, store):
@@ -117,7 +117,7 @@ def test_guidance_generated_and_injected(config, store):
     assert any("今天好累" in m["content"] for m in stage1["messages"])
     # 第二段 prompt 在历史之后多了一节内部指导
     stage2 = llm.calls[1]
-    assert stage2["role"] == "chat"
+    assert stage2["role"] == "reply"
     assert stage2["task"] == "gen_stage2"
     last = stage2["messages"][-1]
     assert last["role"] == "system"
@@ -171,7 +171,7 @@ def test_stage1_failure_uses_conservative_direct_reply(config, store):
     asyncio.run(bot.handle_event(private_event()))  # 不抛异常
     assert adapter.texts == ["还好吗"]
     # 正文按保守的碎片指导生成
-    assert llm.calls[-1]["role"] == "chat"
+    assert llm.calls[-1]["role"] == "reply"
     assert "短附和；长度档：碎片" in llm.calls[-1]["messages"][-1]["content"]
 
 

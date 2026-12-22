@@ -63,7 +63,7 @@ def test_fragment_length_still_requires_planner(config, store):
     bot = RubenBot(config, store, llm, Persona('R', '人设'), rng=Mock(random=lambda: 0.0))
     bot.register_adapter(RecordingAdapter())
     asyncio.run(bot.handle_event(MessageEvent('recording', 'group', 'g', 'u', '友', '看这张图')))
-    assert [c['role'] for c in llm.calls] == ['fast', 'chat']
+    assert [c['role'] for c in llm.calls] == ['fast', 'reply']
     plan = store.list_decision_logs()[0]['factors']['expression_decision']
     assert plan['source'] == 'fast' and plan['length_band'] == '碎片'
 

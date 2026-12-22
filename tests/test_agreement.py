@@ -86,5 +86,5 @@ def test_core_retry_cannot_repeat_a_tool_action(config, store):
 
     assert llm.tool_requests == 2  # 只含初稿的一次调用和一次收尾
     assert len(store.list_scheduled_jobs(status="pending")) == 1
-    assert [c["task"] for c in llm.calls if c["role"] == "chat"] == ["gen_agreement_retry"]
+    assert [c["task"] for c in llm.calls if c["role"] == "reply"] == ["gen_agreement_retry"]
     assert adapter.texts == ["记下了"]

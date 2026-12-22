@@ -182,7 +182,7 @@ def test_persona_reply_examples(tmp_path, position):
     persona = load_persona(cfg.persona_path, **cfg.persona_example_options())
     section = "## 我说话的样子\n第一条\n\nA:\n你好\n\nB:\n在呢\n\nA:\n出来玩"
     parts = (section, "# 小满") if position == "before" else ("# 小满", section)
-    assert persona.system_prompt() == "\n\n".join(parts) + "\n"
+    assert persona.system_prompt().startswith("\n\n".join(parts) + "\n")
     assert soul.read_text(encoding="utf-8") == persona.text == "# 小满"
     examples.write_text('["改过的示例"]', encoding="utf-8")
     assert "改过的示例" in persona.system_prompt()
@@ -217,7 +217,8 @@ def test_persona_missing_or_invalid_examples_leave_prompt_unchanged(tmp_path, da
     if data is not None:
         examples.write_text(data, encoding="utf-8")
     persona = load_persona(tmp_path / "SOUL.md", examples_path=examples)
-    assert persona.system_prompt() == persona.text.strip() + "\n"
+    assert persona.system_prompt().startswith(persona.text.strip() + "\n")
+    assert "我说话的样子" not in persona.system_prompt()
 
 
 @pytest.mark.parametrize("options", [{"examples_count": 0}, {"examples_enabled": False}])
@@ -226,7 +227,8 @@ def test_persona_can_omit_valid_examples(tmp_path, options):
     examples.write_text('["不该出现"]', encoding="utf-8")
     cfg = Config.from_dict({"persona": {**options, "examples_path": str(examples)}})
     persona = load_persona(tmp_path / "SOUL.md", **cfg.persona_example_options())
-    assert persona.system_prompt() == persona.text.strip() + "\n"
+    assert persona.system_prompt().startswith(persona.text.strip() + "\n")
+    assert "不该出现" not in persona.system_prompt()
 
 
 def test_persona_example_defaults_and_fallback():

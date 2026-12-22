@@ -352,7 +352,7 @@ class EvidenceModel(ScriptedLLM):
         if task == "gen_stage1":
             return json.dumps({"basis": "ledger", "speak": True, "intent": "补充新信息",
                                "increment": "回答最近发过什么"}, ensure_ascii=False)
-        if role == "chat":
+        if role in ("chat", "reply"):
             return "beijing_time.txt 那份" if any("beijing_time.txt" in c for c in contents) else "想不起来了"
         return await super().complete(messages, role=role, task=task, temperature=temperature,
                                       json_mode=json_mode)

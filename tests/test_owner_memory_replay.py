@@ -30,7 +30,7 @@ class EvidenceLLM(ScriptedLLM):
                 "basis": "ledger" if evidence else "guess", "speak": True,
                 "intent": "补充新信息", "increment": "回答对方",
             }, ensure_ascii=False)]
-        elif role == "chat":
+        elif role in ("chat", "reply"):
             self.responses[role] = [self.answer if evidence else UNKNOWN]
         elif role == "gate":
             # 反例不能靠「恰好模型拒绝」通过。

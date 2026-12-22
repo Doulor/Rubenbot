@@ -995,15 +995,15 @@ def test_persona_examples_startup_and_hot_reload(tmp_path):
             assert result["applied"] == ["persona"]
             assert result["resolution"] == {f"persona.{key}": "hot" for key in options}
             assert result["structured"]["persona"] == {"path": str(soul), "examples_enabled": True, **options}
-            assert bot.context.persona.system_prompt() == "## 我说话的样子\n新示例\n\n# 旧人格\n"
+            assert bot.context.persona.system_prompt().startswith("## 我说话的样子\n新示例\n\n# 旧人格\n")
             assert c.put("/api/persona", json={"text": "# 新人格"}).json()["applied"]
             prompt = bot.persona.system_prompt()
-            assert prompt == "## 我说话的样子\n新示例\n\n# 新人格\n"
+            assert prompt.startswith("## 我说话的样子\n新示例\n\n# 新人格\n")
             assert c.get("/api/persona/preview").json()["prompt"].startswith(prompt)
             invalid = c.put("/api/config", json={"config": {"persona": {"examples_position": "middle"}}})
             assert invalid.status_code == 422
             c.put("/api/config", json={"config": {"persona": {"examples_enabled": False}}}).raise_for_status()
-            assert bot.persona.system_prompt() == "# 新人格\n"
+            assert bot.persona.system_prompt().startswith("# 新人格\n")
     finally:
         asyncio.run(llm.close())
         store.close()

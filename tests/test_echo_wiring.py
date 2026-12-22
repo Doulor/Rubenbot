@@ -63,7 +63,7 @@ def test_plain_group_echo_draft_suppressed_after_one_retry(config, store):
 
     assert adapter.texts == []
     # 只生成两次（初稿 + 一次重写），没有把复述稿发出去。
-    assert [c["task"] for c in llm.calls if c["role"] == "chat"] == ["gen_stage2", "gen_agreement_retry"]
+    assert [c["task"] for c in llm.calls if c["role"] == "reply"] == ["gen_stage2", "gen_agreement_retry"]
     retry = next(c for c in llm.calls if c["task"] == "gen_agreement_retry")
     assert "复述" in "\n".join(m["content"] for m in retry["messages"])
     log = _log(store)
@@ -97,7 +97,7 @@ def test_addressed_bot_same_content_still_answers(config, store):
     asyncio.run(bot.handle_event(group_event(_SOURCE, sender="宇轩", mentions=True)))
 
     assert adapter.texts == [_ECHO]
-    assert len([c for c in llm.calls if c["role"] == "chat"]) == 1
+    assert len([c for c in llm.calls if c["role"] == "reply"]) == 1
     assert _log(store)["should_reply"] is True
 
 
