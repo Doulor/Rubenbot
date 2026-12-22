@@ -49,6 +49,35 @@ def _send_error_code(event: MessageEvent, exc: Exception) -> str:
     return "adapter_error"
 
 
+def _send_error_fields(exc: Exception) -> dict[str, str | int]:
+    """从发送异常里只摘可落日志的诊断字段，绝不带错误原文。
+
+    Telegram 适配器已把异常收敛成 ``stage=… status=… error=…`` 的安全格式，
+    这里严格全匹配才采信；QQ 官方的 ``QQAPIError`` 带结构化 code/status；
+    httpx 类异常从 response 取状态码。其余只记异常类型名——足够区分
+    网络抖动、平台拒发和配置错误，又不会把 token 或平台正文写进日志。
+    """
+    fields: dict[str, str | int] = {"exc_type": type(exc).__name__}
+    safe = re.fullmatch(r"stage=([\w.]{1,48}) status=(\d{3}|-) error=(\w{1,64})", str(exc))
+    if safe:
+        fields["api_stage"] = safe.group(1)
+        if safe.group(2) != "-":
+            fields["http_status"] = int(safe.group(2))
+        fields["exc_type"] = safe.group(3)
+        return fields
+    status = getattr(exc, "status", None)
+    if not isinstance(status, int):
+        status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        fields["http_status"] = status
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) or (isinstance(code, str) and re.fullmatch(r"[\w.:-]{1,32}", code)):
+        fields["error_code"] = code
+    return fields
+
+
 @dataclass
 class ReplyFlight:
     """持锁的首稿在飞期间，接走会使该草稿过时的入站消息。"""
@@ -276,6 +305,7 @@ class DeliveryMixin:
                            elapsed_ms=round((time.perf_counter() - send_started) * 1000))
                 return SendResult(raw_ids=[raw_id], delivered_parts=[text])
         result = SendResult()
+        last_error_fields: dict[str, str | int] = {}
         for index, segments in enumerate(parts):
             if index > 0:
                 delay = self.segment_delay(segments)
@@ -286,6 +316,7 @@ class DeliveryMixin:
                 message_id = await adapter.send(event.chat_id, segments, chat_type=event.chat_type)
             except Exception as exc:  # noqa: BLE001 - 一条发失败不影响后续
                 result.failed_parts += 1
+                last_error_fields = _send_error_fields(exc)
                 result.reason_code = _send_error_code(event, exc)
                 result.reason_code = result.reason_code or "adapter_error"
                 if result.reason_code == "private_recipient_refused":
@@ -303,11 +334,13 @@ class DeliveryMixin:
         if not result:
             # 全部分条都发失败：当作没说过话——不进不应期、不记情绪
             log_result(logger, "发送", event, "failed", result.reason_code or "adapter_error",
-                       parts=result.failed_parts, elapsed_ms=round((time.perf_counter()-send_started)*1000))
+                       parts=result.failed_parts, elapsed_ms=round((time.perf_counter()-send_started)*1000),
+                       **last_error_fields)
             return result
         log_result(logger, "发送", event, "partial" if result.failed_parts else "success",
                    result.reason_code or "ok", parts=len(result.delivered_parts), failed=result.failed_parts,
-                   elapsed_ms=round((time.perf_counter()-send_started)*1000))
+                   elapsed_ms=round((time.perf_counter()-send_started)*1000),
+                   **(last_error_fields if result.failed_parts else {}))
         if reminder:
             self._record_self_action(event, "投递了提醒：" + "\n".join(result.delivered_parts))
         # 发言时间交给决策引擎：发言后冷却与主动发言窗口都依赖它（拆条只记一次）。
@@ -437,7 +470,8 @@ class DeliveryMixin:
             )
         except Exception as exc:  # noqa: BLE001 - 语音失败只降级，不影响主循环
             code = _send_error_code(event, exc)
-            logger.warning("发送语音失败（%s）：%s", adapter.name, code)
+            fields = " ".join(f"{key}={value}" for key, value in _send_error_fields(exc).items())
+            logger.warning("发送语音失败（%s）：%s %s", adapter.name, code, fields)
             return code, None
         message_id: str | None = None
         if isinstance(result, Mapping):
