@@ -300,13 +300,75 @@ def is_retryable_status(status: int) -> bool:
     return status in RETRYABLE_STATUS or 500 <= status < 600
 
 
-def _root_cause(exc: BaseException) -> BaseException:
-    """沿 __cause__ 找到最初的错误（池里拿到的是包了一层的 LLMError）。"""
+def _error_chain(exc: BaseException):
+    """沿 __cause__ 逐个给出异常链节点（防环）。
+
+    不能只看最深一层：httpx 网络错误的最深 cause 是 httpcore 异常或
+    OSError，认不出类型会把可切换的网络故障误判成不可切换（2026-12-22
+    线上 gemini-3.8-flash 连接失败没切兜底就是这么来的）。分类要沿链找
+    第一个可识别的节点。
+    """
     seen = set()
-    while exc.__cause__ is not None and id(exc) not in seen:
+    while exc is not None and id(exc) not in seen:
         seen.add(id(exc))
+        yield exc
         exc = exc.__cause__
-    return exc
+
+
+def error_diagnostic(exc: BaseException | None) -> dict[str, Any]:
+    """一次 LLM 失败的安全诊断字段，供 failed/switch/retry 日志使用。
+
+    只给类别、异常类型名与 HTTP 状态码；错误原文、token、key、请求正文
+    绝不进日志（与发送诊断日志同一口径）。``error_kind`` 取值：quota /
+    auth / rate_limit / server / network / timeout / invalid_response /
+    client_error / budget / tools_unsupported / unknown。
+    """
+    if exc is None:
+        return {"error_kind": "unknown", "exc_type": "None"}
+    for node in _error_chain(exc):
+        kind: str | None = None
+        status: int | None = None
+        if isinstance(node, LLMBudgetExceeded):
+            kind = "budget"
+        elif isinstance(node, ToolUnsupported):
+            kind = "tools_unsupported"
+        elif isinstance(node, LLMResponseError):
+            status = node.status
+            if node.status == 429:
+                kind = "rate_limit"
+            elif node.status == 408:
+                kind = "timeout"
+            elif node.status == 403 and node.quota:
+                kind = "quota"
+            elif node.status in (401, 403):
+                kind = "auth"
+            elif 500 <= node.status < 600:
+                kind = "server"
+            else:
+                kind = "client_error"
+        elif isinstance(node, LLMInvalidResponse):
+            kind = "invalid_response"
+        elif isinstance(node, (TimeoutError, httpx.TimeoutException, _LLMDiagnosticTimeout)):
+            kind = "timeout"
+        elif isinstance(node, (httpx.HTTPError, OSError)):
+            kind = "network"
+        if kind is not None:
+            fields: dict[str, Any] = {"error_kind": kind, "exc_type": type(node).__name__}
+            if status is not None:
+                fields["http_status"] = status
+            return fields
+    return {"error_kind": "unknown", "exc_type": type(exc).__name__}
+
+
+# error_kind → 冷却分档；不在表里的类别不可切换、不进冷却。
+_COOLDOWN_KIND_BY_ERROR = {
+    "timeout": "timeout",
+    "rate_limit": "rate_limit",
+    "quota": "quota",
+    "server": "server_error",
+    "network": "server_error",
+    "invalid_response": "server_error",
+}
 
 
 def _failure_kind(exc: BaseException) -> str | None:
@@ -315,24 +377,7 @@ def _failure_kind(exc: BaseException) -> str | None:
     分档：timeout（超时/408）/ rate_limit（429）/ quota（403 额度类）/
     server_error（5xx、网络错误、空响应等其余可切换故障）。
     """
-    root = _root_cause(exc)
-    if isinstance(root, (ToolUnsupported, LLMBudgetExceeded)):
-        return None
-    if isinstance(root, (TimeoutError, httpx.TimeoutException)):
-        return "timeout"
-    if isinstance(root, LLMResponseError):
-        if root.status == 429:
-            return "rate_limit"
-        if root.status == 408:
-            return "timeout"
-        if root.status == 403 and root.quota:
-            return "quota"
-        if 500 <= root.status < 600:
-            return "server_error"
-        return None
-    if isinstance(root, (httpx.HTTPError, LLMInvalidResponse)):
-        return "server_error"
-    return None
+    return _COOLDOWN_KIND_BY_ERROR.get(error_diagnostic(exc)["error_kind"])
 
 
 def _parse_retry_after(value: str | None) -> float | None:
@@ -681,7 +726,8 @@ class LLMClient:
                         log_result(logger, "LLM", None, "switch" if following else "failed",
                                    request_result_code(exc), batch=True, task=task, provider=target.provider,
                                    model=target.model, next_provider=following.provider if following else None,
-                                   next_model=following.model if following else None)
+                                   next_model=following.model if following else None,
+                                   **error_diagnostic(exc))
                     if len(order) == 1 or not retryable:
                         raise
                     last_error = exc.__cause__ if isinstance(exc, LLMError) and isinstance(exc.__cause__, Exception) else exc
@@ -770,8 +816,11 @@ class LLMClient:
         entry["failures"] += 1
         entry["probing"] = False
         entry["kind"] = kind
-        root = _root_cause(exc)
-        retry_after = root.retry_after if isinstance(root, LLMResponseError) else None
+        retry_after = next(
+            (node.retry_after for node in _error_chain(exc)
+             if isinstance(node, LLMResponseError)),
+            None,
+        )
         duration = self._cooldown_duration(kind, entry["failures"], retry_after)
         entry["until"] = time.monotonic() + duration
         log_result(logger, "LLM", None,
@@ -1096,7 +1145,8 @@ class LLMClient:
                 break
             delay = retry_delay(attempt, self._retry_delays)
             log_result(logger, "LLM", None, "retry", request_result_code(last_error), batch=True,
-                       task=task, provider=target.provider, model=model, attempt=attempt + 1, delay_s=delay)
+                       task=task, provider=target.provider, model=model, attempt=attempt + 1, delay_s=delay,
+                       **error_diagnostic(last_error))
             await asyncio.sleep(delay)
             attempt += 1
         raise LLMError(f"LLM 调用最终失败: {last_error}") from last_error
