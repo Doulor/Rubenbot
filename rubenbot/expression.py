@@ -13,6 +13,8 @@ MAX_PLAN_CHARS = 500
 MAX_INCREMENT = 50
 MAX_EXCERPT = 40
 MAX_REASON = 60
+# 操作委托的任务摘要上限：策划提炼的一句话任务，传给隔离的执行轮。
+MAX_TASK = 160
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,10 @@ class ExpressionDecision:
     # 缺报、非法值或策划失败都没有提供依据，不能默认为常识。
     basis: str = "guess"
     deliver_file: bool = False
+    # 操作委托时策划提炼的任务摘要（一句话，只写要完成的事）。
+    # 执行轮与群聊历史隔离，「再来一次」这类指代型委托靠它拿到任务本身；
+    # 不带他人原话、记忆或策划编的参数。
+    task: str = ""
     result_code: str = "ok"
     finish_reason: str | None = None
     max_tokens: int | None = None
@@ -198,8 +204,11 @@ def parse_plan(raw: str, band: str, recent: list[str], notes: tuple[CapabilityNo
     if speak is False and intent in (None, ''):
         intent = '沉默'
     if intent == COMPUTER_INTENT and computer_route and speak is not False:
+        raw_task = data.get('task')
+        task = ' '.join(raw_task.split())[:MAX_TASK] if isinstance(raw_task, str) else ''
         return ExpressionDecision(COMPUTER_INTENT, band, '', repetition_list(recent), speak=True, basis=basis,
-                                  reason=reason, result_code=code, deliver_file=data.get('deliver_file') is True)
+                                  reason=reason, result_code=code, deliver_file=data.get('deliver_file') is True,
+                                  task=task)
     if intent not in INTENTS:
         return ExpressionDecision.fallback(recent, "invalid_intent" if "intent" in data else "missing_intent", reason)
     increment = data.get('increment')

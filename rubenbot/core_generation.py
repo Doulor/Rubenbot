@@ -257,6 +257,19 @@ class GenerationMixin:
             )
 
         for index in range(max_rounds):
+            if operation:
+                # 把预算告诉模型：不知道还剩几轮，它会把轮次花在探索上，
+                # 交付步还没轮到预算就耗尽（2026-12-22 真人复测）。
+                remaining = max_rounds - index
+                if index == 0:
+                    working.append({"role": "system", "content":
+                                    f"【工具预算】这次任务最多 {max_rounds} 轮工具调用，"
+                                    "先规划好步骤再动手，别把轮次花在无谓探索上。"})
+                elif deliver_file and not file_sent and remaining <= 2:
+                    working.append({"role": "system", "content":
+                                    f"【工具预算】只剩 {remaining} 轮，文件还没发出去。"
+                                    "不要再探索或查资料，立刻收尾：write_file 写好后"
+                                    "必须 send_file 发回当前会话；同一轮可以同时发多个工具调用。"})
             # 上一轮等待模型或执行工具期间 MCP 可能断线或重连，不能沿用旧清单。
             tools = self._generation_tools(event, operation)
             if not tools:
