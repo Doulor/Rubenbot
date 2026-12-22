@@ -4306,11 +4306,11 @@ function settingsPayload(draft, group) {
     return other;
   }
   const { providers, role_pools, model_strategy, model_strategies, temperature, chat_temperature,
-    chat_frequency_penalty, timeout, max_retries } = draft.llm;
+    chat_frequency_penalty, timeout, max_retries, cooldown_seconds } = draft.llm;
   if (!role_pools.chat?.length) throw new Error("对话角色至少要选一个模型");
   return { llm: { providers: providers.map(({ name, base_url, models, api_key }) => (
     { name, base_url, models, ...(api_key !== undefined ? { api_key } : {}) }
-  )), role_pools, model_strategy, model_strategies, temperature, chat_temperature, chat_frequency_penalty, timeout, max_retries } };
+  )), role_pools, model_strategy, model_strategies, temperature, chat_temperature, chat_frequency_penalty, timeout, max_retries, cooldown_seconds } };
 }
 
 /** 一个表单项：标签 + 控件 + 说明。 */
@@ -4918,6 +4918,7 @@ function settingsCardSpecs(draft, secrets, pluginsAvailable, observations, histo
             { path: "llm.chat_frequency_penalty", label: "聊天重复惩罚", kind: "number", step: "0.05", min: -2, max: 2, hint: "聊天角色 frequency_penalty，默认 0.3" },
             { path: "llm.timeout", label: "超时（秒）", kind: "number", step: "1", min: 0.1, hint: "单次请求超时" },
             { path: "llm.max_retries", label: "重试次数", kind: "number", step: "1", min: 0, max: 10, hint: "失败后的重试次数" },
+            { path: "llm.cooldown_seconds", label: "失败冷却（秒）", kind: "number", step: "10", min: 0, hint: "模型失败后跳过它的基础时长" },
           ],
           draft
         ),

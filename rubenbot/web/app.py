@@ -1800,7 +1800,8 @@ def create_app(state: WebState):
         body = await _json_body(request)
         aliases = {"strategy": "model_strategy", "strategies": "model_strategies"}
         fields = {"providers", "role_pools", "models", "model_strategy", "model_strategies",
-                  "temperature", "chat_temperature", "chat_frequency_penalty", "timeout", "max_retries"}
+                  "temperature", "chat_temperature", "chat_frequency_penalty", "timeout", "max_retries",
+                  "cooldown_seconds"}
         llm = {aliases.get(key, key): value for key, value in body.items() if aliases.get(key, key) in fields}
         if not llm:
             raise ApiError(400, "至少要提交一个模型目录、池或策略字段")

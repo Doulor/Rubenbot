@@ -30,6 +30,7 @@ llm:
   temperature: 0.8
   timeout: 60          # 单次请求超时（秒）；策划超时另记 factors.planner.result_code=timeout，不算模型主动沉默
   max_retries: 2       # 失败重试次数：408/429/5xx 退避重试，间隔 1s / 3s（仅单模型时）
+  cooldown_seconds: 180  # 模型失败冷却基础秒数：5xx/网络按此值，429 约 1.7 倍（尊重 Retry-After）、超时约 3.3 倍、403 额度类 10 倍；连续失败翻倍封顶 20 倍，0 关闭
   # 按任务类型的每日预算闸（Q11）：超限只停该类任务，别的任务和 bot 都不受影响。
   # 统计口径与 llm_usage 一致：每次上游尝试算 1 次（含重试的失败尝试），token 只算
   # 上游实际给出的值。台账落在数据库 meta 的 llm_budget:ledger，按本地自然日分桶，

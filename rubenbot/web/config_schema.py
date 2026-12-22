@@ -693,6 +693,10 @@ def _validate_llm(section: dict[str, Any], v: _Validator) -> dict[str, Any]:
         number = v.number(section["max_retries"], "llm.max_retries", minimum=0, maximum=10, integer=True)
         if number is not None:
             out["max_retries"] = int(number)
+    if "cooldown_seconds" in section:
+        number = v.number(section["cooldown_seconds"], "llm.cooldown_seconds", minimum=0)
+        if number is not None:
+            out["cooldown_seconds"] = float(number)
     return out
 
 
