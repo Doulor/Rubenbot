@@ -46,6 +46,55 @@ logger = logging.getLogger(__name__)
 _RECONNECT_MIN = 1.0
 _RECONNECT_MAX = 60.0
 
+# OneBot HTTP 调用超时：普通接口 20 秒足够，卡死能早暴露；带媒体段
+# （视频/文件/语音/大图）的发送要等协议端先下载或接收内联字节、再上传
+# QQ，16.5MB 视频实测 20 秒不够（2026-12-23 链接解析视频发不出）。
+# 媒体类单独放宽到 120 秒，不把所有接口一起放宽掩盖真卡死。
+_API_TIMEOUT_SECONDS = 20.0
+_MEDIA_TIMEOUT_SECONDS = 120.0
+# 图片段内联字节超过这个量级（base64 字符数）才算大图走长超时，
+# 小图/表情仍走普通超时。
+_LARGE_INLINE_IMAGE_CHARS = 1_000_000
+_MEDIA_SEGMENT_TYPES = frozenset({"video", "file", "record"})
+
+
+def _exc_detail(exc: BaseException) -> str:
+    """异常的日志友好描述：httpx 超时类异常 str 为空，只剩冒号后空白看不出原因。"""
+    text = str(exc).strip()
+    return f"{type(exc).__name__}：{text}" if text else type(exc).__name__
+
+
+def _needs_media_timeout(action: str, params: Mapping[str, Any] | None) -> bool:
+    """这次调用是否要等协议端搬媒体：上传接口，或消息里带视频/文件/语音/大图段。"""
+    if action.startswith("upload_"):
+        return True
+    stack: list[Any] = [params or {}]
+    depth = 0
+    while stack and depth < 8:
+        depth += 1
+        next_level: list[Any] = []
+        for node in stack:
+            if isinstance(node, Mapping):
+                seg_type = node.get("type")
+                if seg_type in _MEDIA_SEGMENT_TYPES:
+                    return True
+                if seg_type in ("image", "mface"):
+                    data = node.get("data")
+                    if isinstance(data, Mapping):
+                        for key in ("file", "url", "base64"):
+                            value = data.get(key)
+                            if isinstance(value, str) and len(value) > _LARGE_INLINE_IMAGE_CHARS:
+                                return True
+                next_level.extend(node.values())
+            elif isinstance(node, (list, tuple)):
+                next_level.extend(node)
+            elif isinstance(node, str) and any(
+                f"[CQ:{kind}" in node for kind in _MEDIA_SEGMENT_TYPES
+            ):
+                return True
+        stack = next_level
+    return False
+
 # 合并转发入站展开的护栏：嵌套限深、节点数与总长限幅，超了明说截断，
 # 不让一条转发把上下文塞爆；取不到内容时降级为带 id 的占位，不编。
 _FORWARD_MAX_DEPTH = 2
@@ -349,14 +398,32 @@ class SnowLumaAdapter(BaseAdapter):
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             headers = {"Authorization": f"Bearer {self.access_token}"} if self.access_token else {}
-            self._client = httpx.AsyncClient(base_url=self.http_url, timeout=20.0, headers=headers)
+            self._client = httpx.AsyncClient(
+                base_url=self.http_url, timeout=_API_TIMEOUT_SECONDS, headers=headers
+            )
             self._owns_client = True
         return self._client
 
-    async def call_api(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """调用 OneBot v11 HTTP API。"""
+    async def call_api(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """调用 OneBot v11 HTTP API。
+
+        超时默认按 payload 判：带媒体段/上传接口走长超时（协议端要下载、
+        上传），其余走普通超时；调用方显式传 ``timeout`` 时以它为准。
+        """
+        if timeout is None:
+            timeout = (
+                _MEDIA_TIMEOUT_SECONDS
+                if _needs_media_timeout(action, params)
+                else _API_TIMEOUT_SECONDS
+            )
         client = await self._get_client()
-        resp = await client.post(f"/{action}", json=params or {})
+        resp = await client.post(f"/{action}", json=params or {}, timeout=timeout)
         resp.raise_for_status()
         payload = resp.json()
         if isinstance(payload, dict) and payload.get("status") == "failed":
@@ -385,7 +452,13 @@ class SnowLumaAdapter(BaseAdapter):
             return None
         return _inline_image_sources(result) or None
 
-    async def call_action(self, name: str, params: dict[str, Any] | None = None) -> Any:
+    async def call_action(
+        self,
+        name: str,
+        params: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
         """通用动作通道：动作名原样作为 OneBot 接口名，走现有 HTTP 通道。
 
         风险分级、冷却与审计都由核心层（``rubenbot.gateway``）负责，这里
@@ -401,9 +474,9 @@ class SnowLumaAdapter(BaseAdapter):
         if capability is not None:
             return await self._qzone_capability(capability, **dict(params or {}))
         try:
-            payload = await self.call_api(action, dict(params or {}))
+            payload = await self.call_api(action, dict(params or {}), timeout=timeout)
         except Exception as exc:  # noqa: BLE001 - 网关负责把失败原因回给模型
-            raise CapabilityError(f"{action} 失败：{exc}") from exc
+            raise CapabilityError(f"{action} 失败：{_exc_detail(exc)}") from exc
         return payload.get("data", payload) if isinstance(payload, dict) else payload
 
 
@@ -535,7 +608,7 @@ class SnowLumaAdapter(BaseAdapter):
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001 - 能力失败不能打断调用方
-            raise CapabilityError(f"{capability} 失败：{exc}") from exc
+            raise CapabilityError(f"{capability} 失败：{_exc_detail(exc)}") from exc
         raise CapabilityNotSupported(self.name, capability)
 
     def _get_qzone_client(self) -> QzoneClient:
@@ -574,7 +647,7 @@ class SnowLumaAdapter(BaseAdapter):
         try:
             payload = await self.call_api(action, params)
         except Exception as exc:  # noqa: BLE001 - 能力失败不能打断调用方
-            raise CapabilityError(f"{capability} 失败（{action}）：{exc}") from exc
+            raise CapabilityError(f"{capability} 失败（{action}）：{_exc_detail(exc)}") from exc
         return payload.get("data", payload)
 
     async def _send_voice(self, kwargs: dict[str, Any]) -> Any:
@@ -606,7 +679,7 @@ class SnowLumaAdapter(BaseAdapter):
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001 - 能力失败不能打断调用方
-            raise CapabilityError(f"message.voice 失败：{exc}") from exc
+            raise CapabilityError(f"message.voice 失败：{_exc_detail(exc)}") from exc
         return payload.get("data", payload) if isinstance(payload, dict) else payload
 
     async def _transcribe_ptt(self, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -657,7 +730,7 @@ class SnowLumaAdapter(BaseAdapter):
         except CapabilityError:
             raise
         except Exception as exc:  # noqa: BLE001 - 能力失败不能打断调用方
-            raise CapabilityError(f"send_sticker 失败：{exc}") from exc
+            raise CapabilityError(f"send_sticker 失败：{_exc_detail(exc)}") from exc
         return payload.get("data", payload) if isinstance(payload, dict) else payload
 
 
