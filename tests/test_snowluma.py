@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from rubenbot.adapters.base import MessageEvent, Segment
+from rubenbot.adapters.base import CapabilityError, MessageEvent, Segment
 from rubenbot.adapters.snowluma import (
     SnowLumaAdapter,
     onebot_to_segments,
@@ -298,6 +298,87 @@ def test_send_failure_raises():
     async def scenario():
         with pytest.raises(RuntimeError):
             await adapter.send("1", [Segment.text("x")])
+        await adapter._client.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_media_send_uses_long_timeout_text_stays_short():
+    """视频/文件上传/大图要等协议端下载+上传，走 120 秒；文本与小图仍 20 秒。"""
+    timeouts = {}
+
+    def handler(request):
+        timeouts[request.url.path] = request.extensions["timeout"]["read"]
+        return httpx.Response(200, json={"status": "ok", "data": {"message_id": 42}})
+
+    adapter = make_adapter(handler)
+    big_image = "base64://" + "a" * 1_000_001
+
+    async def scenario():
+        await adapter.send("55555", [Segment.text("你好")], chat_type="group")
+        # 链接解析发视频的真实路径：call_action 带 video 段（URL 与转码 base64 同口径）
+        await adapter.call_action(
+            "send_group_msg",
+            {"group_id": 55555, "message": [{"type": "video", "data": {"file": "https://cdn.example/v.mp4"}}]},
+        )
+        await adapter.send_file("55555", "a.md", b"hello", chat_type="group")
+        # 合并转发节点里嵌大图同样放宽；小图不放宽
+        await adapter.call_action(
+            "send_group_forward_msg",
+            {"group_id": 55555, "messages": [
+                {"type": "node", "data": {"name": "x", "uin": "1",
+                 "content": [{"type": "image", "data": {"file": big_image}}]}}]},
+        )
+        await adapter.call_api(
+            "send_group_msg",
+            {"group_id": 55555, "message": [{"type": "image", "data": {"file": "base64://aW1n"}}]},
+        )
+        # 调用方显式传 timeout 时以它为准
+        await adapter.call_api("get_status", {}, timeout=3.0)
+        await adapter._client.aclose()
+
+    asyncio.run(scenario())
+    assert timeouts["/send_group_msg"] == 20.0  # 最后一次是小图，覆盖了文本那次的同值
+    assert timeouts["/upload_group_file"] == 120.0
+    assert timeouts["/send_group_forward_msg"] == 120.0
+    assert timeouts["/get_status"] == 3.0
+
+
+def test_video_send_timeout_is_long_and_text_is_short():
+    """单独核对视频段 120 秒、文本段 20 秒（同为 send_group_msg，不靠覆盖顺序）。"""
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"status": "ok", "data": {"message_id": 1}})
+
+    adapter = make_adapter(handler)
+
+    async def scenario():
+        await adapter.call_action(
+            "send_group_msg",
+            {"group_id": 1, "message": [{"type": "video", "data": {"file": "base64://AAAA"}}]},
+        )
+        await adapter.send("1", [Segment.text("hi")], chat_type="group")
+        await adapter._client.aclose()
+
+    asyncio.run(scenario())
+    assert seen == [120.0, 20.0]
+
+
+def test_call_action_timeout_error_names_exception_type():
+    """httpx 超时异常 str 为空，CapabilityError 必须带类型名，日志才看得出是超时。"""
+    def handler(request):
+        raise httpx.ReadTimeout("", request=request)
+
+    adapter = make_adapter(handler)
+
+    async def scenario():
+        with pytest.raises(CapabilityError, match="ReadTimeout"):
+            await adapter.call_action(
+                "send_group_msg",
+                {"group_id": 1, "message": [{"type": "video", "data": {"file": "https://cdn.example/v.mp4"}}]},
+            )
         await adapter._client.aclose()
 
     asyncio.run(scenario())

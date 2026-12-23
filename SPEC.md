@@ -260,7 +260,7 @@ SnowLuma 适配器（OneBot v11）：
 - plugins：插件目录、`enabled` 显式启用列表（留空即全部关闭）、命令前缀；授权记录不在 `config.yaml` 里，落在数据库同目录的 `plugin_permissions.json`
 - search：`order` 是渠道回退链（可选 `tavily` / `deepseek` / `bing`），`tavily.api_key` / `deepseek.api_key` 各自配 key；`bing` 免 key，写进 `order` 即可用，不需要任何字段
 - link：链接理解的开关、触发口径（`mode`）、投递方式（`delivery`）、`auto` 模式的会话冷却与每日额度、缓存时间、单页字节与总超时上限、每条消息最多几个链接、正文摘录上限，以及可选的 MCP 兜底工具（`fallback_tool`）；详见「链接理解（core 感知层）」
-- adapters：启用的适配器及各自参数（snowluma 的 ws_url、http_url、access_token）
+- adapters：启用的适配器及各自参数（snowluma 的 ws_url、http_url、access_token）。SnowLuma 的 OneBot HTTP 调用普通接口超时 20 秒；带媒体段（视频/文件/语音/大图内联）或上传接口的发送单独放宽到 120 秒，因为协议端要先下载 URL 或接收内联字节再上传 QQ，16.5MB 视频 20 秒不够（2026-12-23 链接解析视频发不出）。按 payload 自动判定，不把所有接口一起放宽；失败包装带异常类型名（httpx 超时异常正文为空，只记正文会看不出是超时）。
 
 ## 第一阶段交付标准（本次任务）
 
