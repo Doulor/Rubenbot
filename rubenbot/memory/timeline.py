@@ -54,6 +54,50 @@ RECENT_LINES_PER_PLACE = 6
 HISTORY_GAP_SECONDS = 30 * 60
 _PAGE = 128
 _FILLER = re.compile(r'你(?:还)?(?:知道|记得)(?:吗|么)?|你能告诉我|请问')
+# 摘录卫生（2026-12-24 影子盲判：60% 样本新旧两路都烂）：占位符原话与
+# 灌水查询是垃圾摘录的两个源头。占位符只在候选层过滤，不动索引写入；
+# 查询清洗保守判定，短话题词/人名/歌名不能误杀。
+_PLACEHOLDER = re.compile(
+    r'\[(?:图片|视频|表情|动画表情|语音|文件|音乐|转发消息|聊天记录|位置|红包|链接|小程序'
+    r'|sticker|image|video|record|file|music|face)[^\]]*\]|\[CQ:[^\]]*\]', re.IGNORECASE)
+_VISUAL_SEGMENT = re.compile(r'〔[^〕]*〕')
+# 语气/虚词：整段只剩这些字就没有可查的话题。
+_FILLER_CHARS = set('的了是我你他她它们这那有在和也都就还吗呢吧啊呀哦嗯哈么什怎'
+                    '嘿呵嘻噢哇欸诶呃唔哎唉嘛啦咯哒滴嘞呗哟喔耶嗨')
+_FILLER_WORDS = {'ok', 'okay', 'hi', 'hello', 'hey', 'yeah', 'yes', 'no', 'em', 'emm', 'hmm'}
+# 整句就是应答/招呼的灌水短语（精确匹配才算，带具体内容的不误杀）。
+_FILLER_PHRASES = {
+    '好的', '好吧', '行吧', '是的', '对的', '对啊', '确实', '真的', '假的', '笑死',
+    '绝了', '无语', '可以', '没问题', '没事', '随便', '都行', '知道了', '明白',
+    '收到', '晚安', '早安', '谢谢', '拜拜', '再见', '你好', '在吗', '在不在',
+}
+
+
+def _substantive(text: str) -> bool:
+    """文本里有没有可查的实质词：一个实义汉字或英文词就算，保守不误杀。"""
+    compact = ''.join(c for c in text if c.isalnum())
+    if not compact or compact in _FILLER_PHRASES:
+        return False
+    words = re.findall(r'[a-zA-Z0-9]+', text)
+    if any(w.lower() not in _FILLER_WORDS for w in words):
+        return True
+    return any('一' <= c <= '鿿' and c not in _FILLER_CHARS for c in text)
+
+
+def _clean_query(query: str) -> str:
+    """拼查询前剥视觉描述段与媒体占位符；被 @ 者走 mentioned 参数，不受影响。"""
+    return _PLACEHOLDER.sub(' ', _VISUAL_SEGMENT.sub(' ', query)).strip()
+
+
+def _placeholder_only(text: str) -> bool:
+    """只有占位符（或占位符加灌水）的原话：摘录递给模型零信息量。
+
+    带画面描述的事件摘要（〔画面：…〕[视频]）有实质内容，不算占位符；
+    纯文本灌水不归这里管，避免误杀真人短句。
+    """
+    if not _PLACEHOLDER.search(text):
+        return False
+    return not _substantive(_PLACEHOLDER.sub(' ', text))
 
 
 def _clip(text: str, length: int) -> str:
@@ -479,7 +523,8 @@ async def _filter_hits(candidates, *, omitted, visible_ids, allow, limit):
     seen = set()
     pool = [e for e in candidates
             if not (e.kind == 'raw' and e.id in visible_ids)
-            and _text_key(e.text) not in omitted]
+            and _text_key(e.text) not in omitted
+            and not _placeholder_only(e.text)]
     for e in (await allow(pool) if allow and pool else pool):
         # 同一句被不同人说过，不能把甲的证词归给乙。
         key = (e.person_id, _text_key(e.excerpt()))
@@ -503,7 +548,8 @@ async def _search_legacy(store, query, *, exclude_chat, omitted, visible_ids,
         if not page:
             return result
         candidates = [e for e in page if not (e.kind == 'raw' and e.id in visible_ids)
-                      and _text_key(e.text) not in omitted]
+                      and _text_key(e.text) not in omitted
+                      and not _placeholder_only(e.text)]
         for e in (await allow(candidates) if allow and candidates else candidates):
             key = (e.person_id, _text_key(e.excerpt()))
             if key not in seen:
@@ -590,6 +636,12 @@ def _fts_entries(store, query, *, exclude_chat, raw_only, mentioned, person_id, 
                 entries[('event', r['id'])] = (entry, float(r['salience']))
     phrase = normalize(_FILLER.sub(' ', query)).strip()
     mentioned_set = set(mentioned)
+    # 词覆盖率：命中查询 token 数 / 查询 token 总数。bm25 有长度惩罚，
+    # 真相关的长文（广告/公告里词多）会被短灌水压下去；覆盖分按「查询
+    # 话题被这条覆盖了多少」救长文，与长度无关。
+    from .text import tokenize
+
+    query_tokens = [t for t in dict.fromkeys(tokenize(expand_query(query))) if len(t) >= 2][:32]
     scored = []
     for (kind, ref_id), (entry, salience) in entries.items():
         if entry.ts > now or (since is not None and entry.ts < since):
@@ -600,8 +652,16 @@ def _fts_entries(store, query, *, exclude_chat, raw_only, mentioned, person_id, 
                 and entry.chat_id == str(exclude_chat.chat_id) \
                 and entry.chat_type in (exclude_chat.chat_type, 'unknown'):
             continue
+        if _placeholder_only(entry.text):
+            continue
         age_days = max(0.0, (now - entry.ts) / 86400)
-        score = min(5.0, -bm25[(kind, ref_id)] * 10)
+        # bm25 对数压缩代替旧的 5 分封顶：封顶让强相关之间没区分度，
+        # 对数在旧封顶处仍约 5 分、更强继续涨但涨幅递减。
+        score = 5.0 * math.log1p(max(0.0, -bm25[(kind, ref_id)] * 10)) / math.log1p(5.0)
+        if query_tokens:
+            body = normalize(entry.text)
+            covered = sum(1 for token in query_tokens if token in body)
+            score += 4.0 * covered / len(query_tokens)
         score += 1.5 * math.exp(-age_days / 14) + salience
         if entry.person_id in mentioned_set:
             score += 8
@@ -624,16 +684,25 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
     FTS 只跑候选记对比日志；on 走 FTS 候选（回填未完成/无候选/单字查询
     回退旧路径）。隐私审查、去重、预算三路一致。
     """
-    terms = _query_terms(query)
     mentioned = tuple(mentioned)
-    if limit <= 0 or (not terms and not mentioned and (raw_only or query.strip())):
+    mode = getattr(store, 'fts_mode', 'off')
+    # 查询清洗：剥视觉描述段与占位符后没有实质词（纯灌水/表情轮次），
+    # 整段不查、不硬凑摘录。被 @/回复的人走 mentioned 独立加权，
+    # 灌水加 @人仍按人查；无话题主动 recall（query 为空）口径不变。
+    cleaned = _clean_query(query)
+    if query.strip() and not _substantive(cleaned) and not mentioned and not person_id:
+        if mode == 'shadow':
+            logger.info("fts shadow skipped: reason=no_substantive_query")
         return []
-    now = time.time() if now is None else now
     omitted = {_text_key(text) for text in exclude_texts}
     visible_ids = set(exclude_raw_ids)
     if exclude_chat:
         omitted.update(_text_key(t) for t in (exclude_chat.text, *query.splitlines()))
-    mode = getattr(store, 'fts_mode', 'off')
+    query = cleaned
+    terms = _query_terms(query)
+    if limit <= 0 or (not terms and not mentioned and (raw_only or query.strip())):
+        return []
+    now = time.time() if now is None else now
     if mode == 'on' and store.fts_ready:
         started = time.perf_counter()
         try:
