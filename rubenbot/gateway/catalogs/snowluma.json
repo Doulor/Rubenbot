@@ -113,11 +113,11 @@
       "risk": "safe",
       "cooldown_seconds": 60,
       "params": {
-        "message_id": {"type": "integer", "description": "要贴表情的消息 id"},
-        "emoji_id": {"type": "string", "description": "表情 id，常用 66（点赞）等"},
+        "message_id": {"type": "integer", "description": "要贴表情的消息 id；可省略，省略时默认贴当前触发这轮的那条消息"},
+        "emoji_id": {"type": "string", "description": "表情 id：QQ 系统表情填数字 id（76 赞、201 点赞、66 爱心、63 玫瑰、49 拥抱）；Unicode 表情填十进制码点（如 ㊗ 填 12951）；拿不准对应 id 时用 76（赞），并如实说明贴的是赞，不要编 id"},
         "set": {"type": "boolean", "description": "true 贴表情，false 取消"}
       },
-      "required": ["message_id", "emoji_id"]
+      "required": ["emoji_id"]
     },
     {
       "name": "fetch_ptt_text",

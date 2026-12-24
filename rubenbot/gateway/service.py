@@ -91,7 +91,9 @@ ADAPTER_CALL_TOOL = {
 # 系统提示里的单行指针（不许塞目录全文）
 GATEWAY_GUIDE = (
     "【平台接口】需要调平台接口时，先用 adapter_actions 查目录确认名字与参数，"
-    "再用 adapter_call 调用；给消息贴表情可用 set_msg_emoji_like；"
+    "再用 adapter_call 调用；贴表情是给一条消息加表情回应（set_msg_emoji_like，"
+    "message_id 可省略、默认贴当前这条），和发表情包是两回事：有人让你贴表情就走"
+    " adapter_call 真贴，不要用表情包代替、不要只嘴上答应；"
     "看 QQ 空间说说、给说说点赞/评论也在目录里（qzone_ 开头，搜「空间」）。"
 )
 

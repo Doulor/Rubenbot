@@ -28,7 +28,7 @@
 | 5 | `get_msg` | `message_id` | 消息事件对象：去 `post_type/self_id`，加 `real_id`；媒体地址可能刷新 | 一致；不是固定字段全集，未命中不是成功空对象 | 7523–7542 |
 | 6 | `get_forward_msg` | `id?, message_id?`（字符串）；至少一个有效，优先 `id`，也可从 `message_id` 所指事件提取转发资源 ID | `{messages:节点对象数组}` | 网关只列并强制 `id`，不能单用 `message_id` | 12412–12453 |
 | 7 | `send_like` | `user_id, times=1`；次数为非负整数 | `null` | 网关写默认 10、上限 20；上游默认 **1**，动作与序列化层未设 20 上限，QQ 实际限额未知。这是资料卡点赞，不是戳一戳 | 10152–10166、218109–218119 |
-| 8 | `set_msg_emoji_like` | `message_id, emoji_id`（非空字符串），`set=true` | `null` | 字段一致；只接受已知群消息且须有权威 QQ 序号，私聊不支持；返回无计数或可见效果证明 | 10648–10660、33087–33096 |
+| 8 | `set_msg_emoji_like` | `emoji_id`（非空字符串）；`message_id` 可省略，省略时由 core 注入当前触发消息的平台 id，`set=true` | `null` | 字段一致；只接受已知群消息且须有权威 QQ 序号，私聊不支持；返回无计数或可见效果证明 | 10648–10660、33087–33096 |
 | 9 | `fetch_ptt_text` | `message_id` | `{text:字符串}` | 一致；是主注册名（另有两个别名），需要未撤回、含 record 且有媒体快照或缓存的消息 | 10518–10539、32870–32904 |
 | 10 | `set_friend_add_request` | `flag`（非空字符串），`approve=true` | `null` | 网关强制 `approve`；目录中的 `remark` 不被读取，成功不代表已设备注。须真实申请 | 9534–9544 |
 | 11 | `set_group_add_request` | `flag`（非空字符串），`sub_type?, type?, approve=true, reason=""`；动作优先选 `sub_type`，其次 `type`，否则 `add` | `null` | 网关强制 `sub_type, approve`，未列 `type`；本构建的桥接忽略 `_subType`，按 `flag` 解析申请。须真实申请 | 9545–9560、32945–32973、33006 起、33075 |

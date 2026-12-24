@@ -570,6 +570,18 @@ class GenerationMixin:
         params = args.get("params")
         if not isinstance(params, dict):
             params = {}
+        else:
+            params = dict(params)
+        if action == "set_msg_emoji_like" and params.get("message_id") in (None, ""):
+            # 模型上下文里没有当前消息的平台 id，缺省就贴触发这轮的那条；
+            # 显式给了 message_id 时不覆盖（贴别的消息仍由模型决定）。
+            if not event.platform_msg_id:
+                return (
+                    "贴表情失败：当前消息没有平台消息 id，无法确定要贴到哪条消息上。"
+                    "请如实告诉对方这次贴不了，不要用发表情包代替。"
+                )
+            mid = str(event.platform_msg_id).strip()
+            params["message_id"] = int(mid) if mid.lstrip("-").isdigit() else mid
         return await self.gateway.call(
             adapter,
             action,

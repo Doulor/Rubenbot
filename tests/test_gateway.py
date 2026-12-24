@@ -669,6 +669,45 @@ def test_core_gateway_tool_dispatch():
     assert adapter.calls == [("set_msg_emoji_like", {"message_id": 3, "emoji_id": "66"})]
 
 
+def test_emoji_like_defaults_to_current_message():
+    # 模型上下文里没有当前消息的平台 id：缺 message_id 时注入触发消息的 id
+    bot, adapter = make_bot(MemoryStore(":memory:"), ScriptedLLM(), enabled=True)
+    event = group_event()
+    event.platform_msg_id = "424242"
+    result = run(bot._gateway_tool(
+        "adapter_call",
+        {"action": "set_msg_emoji_like", "params": {"emoji_id": "12951"}},
+        event,
+    ))
+    assert "成功" in result
+    assert adapter.calls == [("set_msg_emoji_like", {"message_id": 424242, "emoji_id": "12951"})]
+
+
+def test_emoji_like_explicit_message_id_not_overridden():
+    bot, adapter = make_bot(MemoryStore(":memory:"), ScriptedLLM(), enabled=True)
+    event = group_event()
+    event.platform_msg_id = "424242"
+    run(bot._gateway_tool(
+        "adapter_call",
+        {"action": "set_msg_emoji_like", "params": {"message_id": 7, "emoji_id": "76"}},
+        event,
+    ))
+    assert adapter.calls == [("set_msg_emoji_like", {"message_id": 7, "emoji_id": "76"})]
+
+
+def test_emoji_like_without_platform_msg_id_fails_readably():
+    bot, adapter = make_bot(MemoryStore(":memory:"), ScriptedLLM(), enabled=True)
+    event = group_event()
+    event.platform_msg_id = None
+    result = run(bot._gateway_tool(
+        "adapter_call",
+        {"action": "set_msg_emoji_like", "params": {"emoji_id": "76"}},
+        event,
+    ))
+    assert "贴表情失败" in result and "不要用发表情包代替" in result
+    assert adapter.calls == []
+
+
 @pytest.mark.parametrize('verdict', ['react', 'gateway'])
 @pytest.mark.parametrize(('actors', 'allowed'), [(['owner'], True), (['guest'], True), (['owner', 'guest'], True)])
 def test_private_event_dispatch_uses_actor(store, verdict, actors, allowed):
