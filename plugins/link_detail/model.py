@@ -15,6 +15,10 @@ class Detail:
     url: str = ""
     video: str = ""
     duration_seconds: int = 0
+    # 直链验 Referer（如 B 站 CDN）时协议端裸下载会 403，插件须自己带头
+    # 下载后内联发送；video_size 是接口报的体积，0 表示未知。
+    video_referer: str = ""
+    video_size: int = 0
 
     def render(self, platform: str) -> str | None:
         def clean(value, limit):
