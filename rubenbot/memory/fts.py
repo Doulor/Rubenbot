@@ -194,9 +194,37 @@ def purge_person(
     return len(targets)
 
 
+# 查询侧停用 bigram（2026-12-26 第二轮盲判：FTS 爱捞短词面碎片）。
+# 只收功能词/指代/时间副词这类不承载话题的双字组合；人名、歌名、两字
+# 话题词不在表内。只过滤查询侧、不动索引：全是停用词时返回空，
+# 调用方回退旧路径，而不是拿碎片硬凑候选。
+_STOP_BIGRAMS = {
+    '我们', '你们', '他们', '她们', '它们', '这个', '那个', '这些', '那些',
+    '什么', '怎么', '为什', '没有', '可以', '就是', '还是', '或者', '但是',
+    '因为', '所以', '如果', '然后', '现在', '今天', '明天', '昨天', '已经',
+    '觉得', '知道', '真的', '还有', '不是', '这样', '那样', '这里', '那里',
+    '时候', '一下', '一点', '一些', '很多', '比较', '非常', '应该', '可能',
+    '起来', '出来', '过来', '过去', '以后', '以前', '之后', '之前',
+    '一个', '也是', '的话', '是的',
+}
+
+
+# 跨词界碎片（「我们今天怎么样」切出的 们今/天怎/么样）：含语气助词/
+# 指代字的 bigram 基本不承载话题。刻意不含 我/你/他，保住「我爱你」
+# 这类歌名与人名。
+_STOP_FRAGMENT_CHARS = set('的了们吗呢吧啊呀哦嗯哈么什怎这那')
+
+
+def query_tokens(query: str) -> list[str]:
+    """查询 token：去重、去单字、去停用 bigram 与助词碎片，上限 32。"""
+    return [t for t in dict.fromkeys(tokenize(query))
+            if len(t) >= 2 and t not in _STOP_BIGRAMS
+            and not (len(t) == 2 and any(c in _STOP_FRAGMENT_CHARS for c in t))][:32]
+
+
 def match_expr(query: str) -> str | None:
     """把查询切成 FTS MATCH 表达式；无可用词（纯单字等）返回 None 走兜底。"""
-    tokens = [t for t in dict.fromkeys(tokenize(query)) if len(t) >= 2][:32]
+    tokens = query_tokens(query)
     if not tokens:
         return None
     parts = []

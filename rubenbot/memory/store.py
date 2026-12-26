@@ -2508,6 +2508,14 @@ class MemoryStore:
             args[f'q{pos}'] = term
             weights.append(f"(instr(lower(text||' '||speaker),:q{pos})>0)*{int(weight)}")
         rank = '+'.join(weights) or '1'
+        if terms:
+            # 长文降权（2026-12-26 第二轮盲判：legacy 反复捞同几条长文）。
+            # 词命中是二值计分，长文天然撞中更多查询词；超过 300 字后
+            # 每多 300 字扣 1 分、封顶扣 6 分。真相关长文靠整句（8 分）
+            # 与多词命中仍排得上来，扣分只压「靠长度撞词」的。
+            # FTS 路的覆盖分救长文与此处不冲突：那边 bm25 已有长度惩罚，
+            # 这边原本完全没有。
+            rank = f"({rank}) - min(6.0, max(0.0, (length(text) - 300) / 300.0))"
         sql += f""", ranked AS (SELECT *, {rank} AS score FROM {source})
             SELECT t.*, COALESCE(i.name,'') chat_name FROM ranked t
             LEFT JOIN identity_cache i ON i.platform=t.platform AND i.object_id=t.chat_id AND i.group_id=''
