@@ -639,9 +639,9 @@ def _fts_entries(store, query, *, exclude_chat, raw_only, mentioned, person_id, 
     # 词覆盖率：命中查询 token 数 / 查询 token 总数。bm25 有长度惩罚，
     # 真相关的长文（广告/公告里词多）会被短灌水压下去；覆盖分按「查询
     # 话题被这条覆盖了多少」救长文，与长度无关。
-    from .text import tokenize
-
-    query_tokens = [t for t in dict.fromkeys(tokenize(expand_query(query))) if len(t) >= 2][:32]
+    # 覆盖分与 MATCH 用同一套查询 token（含停用 bigram 过滤），
+    # 否则停用词会稀释覆盖率、让碎片命中也算「覆盖」。
+    query_tokens = _fts.query_tokens(expand_query(query))
     scored = []
     for (kind, ref_id), (entry, salience) in entries.items():
         if entry.ts > now or (since is not None and entry.ts < since):
@@ -705,12 +705,14 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
     now = time.time() if now is None else now
     if mode == 'on' and store.fts_ready:
         started = time.perf_counter()
+        fallback_reason = 'empty'
         try:
             pool = _fts_entries(store, query, exclude_chat=exclude_chat, raw_only=raw_only,
                                 mentioned=mentioned, person_id=person_id, since=since, now=now)
         except Exception as exc:  # noqa: BLE001 - 索引异常不能带死召回
             logger.warning("FTS 召回异常，回退旧路径：%s", exc)
             pool = []
+            fallback_reason = 'error'
         if pool:
             hits = await _filter_hits(pool, omitted=omitted, visible_ids=visible_ids,
                                       allow=allow, limit=limit)
@@ -719,6 +721,10 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
                 logger.debug("fts recall hits=%d pool=%d ms=%.1f",
                              len(hits), len(pool), (time.perf_counter() - started) * 1000)
                 return hits
+            fallback_reason = 'filtered'
+        # 空命中/全被过滤/异常都回退旧路（2026-12-26 第二轮：FTS 空命中
+        # 10.2%，纯替换会让一成轮次零摘录）；记一行可统计回退率。
+        logger.info("fts recall fallback=legacy reason=%s", fallback_reason)
     started = time.perf_counter()
     store.last_search_path = 'shadow' if mode == 'shadow' else 'legacy'
     result = await _search_legacy(
@@ -735,11 +741,14 @@ async def search_timeline(store: MemoryStore, query: str, *, exclude_chat: Messa
                        if not (e.kind == 'raw' and e.id in visible_ids)
                        and _text_key(e.text) not in omitted][:limit]
             legacy_ids = [f'{e.kind}:{e.id}' for e in result]
+            # fallback=1 表示正式开启时这轮会因 FTS 空命中回退旧路，
+            # 影子期就能统计回退率；追加字段不破坏旧解析口径。
             logger.info(
-                "fts shadow: legacy=%s fts=%s overlap=%d legacy_ms=%.1f fts_ms=%.1f ready=%s",
+                "fts shadow: legacy=%s fts=%s overlap=%d legacy_ms=%.1f fts_ms=%.1f ready=%s fallback=%d",
                 legacy_ids, fts_ids, len(set(legacy_ids) & set(fts_ids)),
                 (fts_started - started) * 1000,
-                (time.perf_counter() - fts_started) * 1000, store.fts_ready)
+                (time.perf_counter() - fts_started) * 1000, store.fts_ready,
+                1 if not fts_ids and legacy_ids else 0)
         except Exception as exc:  # noqa: BLE001 - 影子对比不能影响回复
             logger.warning("FTS 影子对比异常：%s", exc)
     return result
