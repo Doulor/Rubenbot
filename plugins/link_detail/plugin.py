@@ -1,4 +1,4 @@
-"""群内作品详情：确定性读取与回复，不调用模型；视频只发直链，不下载。"""
+"""群内作品详情：确定性读取与回复，不调用模型；视频单独发，验 Referer 的直链由插件带头下载。"""
 
 import asyncio
 import base64
@@ -119,7 +119,11 @@ class LinkDetail:
         return True
 
     async def _send_video(self, adapter, event, key, detail):
-        """视频直链单独发一条群消息；失败只记日志，不影响卡片已送达的判定。"""
+        """视频单独发一条群消息；失败只记日志，不影响卡片已送达的判定。
+
+        普通直链交给协议端下载；验 Referer 的直链（B 站 CDN 裸下载 403）
+        协议端带不了头，改由插件带头下载后 base64 内联，超限走转码。
+        """
         video = self._video_url(detail)
         if not video:
             return False
@@ -131,11 +135,21 @@ class LinkDetail:
         if not callable(call):
             return False
         limit_mb = int(self.options.get('send_video_max_mb') or 0)
+        referer = (getattr(detail, 'video_referer', '') or '').strip()
         payload = video
-        if limit_mb > 0:
-            size = await self._video_size(video)
-            if size and size > limit_mb * 1024 * 1024:
-                payload = await self._transcode(video, detail, limit_mb, key, size)
+        size = int(getattr(detail, 'video_size', 0) or 0)
+        if limit_mb > 0 or referer:
+            if not size:
+                size = await self._video_size(video, referer)
+            # 内联 base64 体积膨胀 4/3，SnowLuma body 上限约 100MB，
+            # 与转码产物同一口径封顶 64MB，超了转码压下来再发。
+            inline_cap_mb = min(limit_mb, 64) if limit_mb > 0 else 64
+            if size and size > (inline_cap_mb if referer else limit_mb) * 1024 * 1024:
+                payload = await self._transcode(video, detail, limit_mb or 64, key, size, referer)
+                if not payload:
+                    return False
+            elif referer:
+                payload = await self._download_video(video, referer, key, inline_cap_mb)
                 if not payload:
                     return False
         try:
@@ -146,13 +160,28 @@ class LinkDetail:
             return False
         return True
 
+    async def _download_video(self, video, referer, key, cap_mb):
+        """带 Referer 下载视频字节返回 base64 内联来源；失败返回空串只出卡片。"""
+        try:
+            resp = await self.ctx.fetch(
+                video, headers={'Referer': referer, 'User-Agent': 'Mozilla/5.0'}, timeout=120)
+        except Exception as exc:
+            logger.warning('%s 视频下载失败：%s', key, type(exc).__name__)
+            return ''
+        body = resp.content or b''
+        if resp.status_code != 200 or not body or len(body) > cap_mb * 1024 * 1024:
+            logger.warning('%s 视频下载未送达：HTTP %s 体积 %.1fMB', key, resp.status_code,
+                           len(body) / 1048576)
+            return ''
+        return 'base64://' + base64.b64encode(body).decode('ascii')
+
     @staticmethod
     def _transcode_bitrate_kbps(duration_seconds, limit_mb):
         """按时长算压到上限 92% 以内的视频码率（kbps），音频预留 128k。"""
         total = limit_mb * 1024 * 1024 * 0.92 * 8 / max(1, duration_seconds) / 1000
         return max(300, int(total) - 128)
 
-    async def _transcode(self, video, detail, limit_mb, key, size=0):
+    async def _transcode(self, video, detail, limit_mb, key, size=0, referer=''):
         """大视频下载转码压到上限以内，返回 base64:// 内联来源；失败返回空串。
 
         ffmpeg 直接读直链（走进程环境代理与 NO_PROXY），输出临时文件，
@@ -180,7 +209,10 @@ class LinkDetail:
                     proc = await asyncio.create_subprocess_exec(
                         ffmpeg, '-nostdin', '-v', 'error', '-y',
                         '-reconnect', '1', '-reconnect_streamed', '1',
-                        '-reconnect_delay_max', '5', '-i', video,
+                        '-reconnect_delay_max', '5',
+                        *(['-headers', f'Referer: {referer}\r\nUser-Agent: Mozilla/5.0\r\n']
+                          if referer else []),
+                        '-i', video,
                         '-vf', "scale='min(960,iw)':-2,fps=30",
                         '-c:v', 'libx264', '-preset', 'superfast',
                         '-b:v', f'{kbps}k', '-maxrate', f'{kbps}k', '-bufsize', f'{kbps * 2}k',
@@ -225,10 +257,11 @@ class LinkDetail:
         except Exception:
             return 0
 
-    async def _video_size(self, video):
+    async def _video_size(self, video, referer=''):
         """HEAD 查直链体积；查不到返回 0（照常尝试发送）。"""
+        headers = {'Referer': referer, 'User-Agent': 'Mozilla/5.0'} if referer else None
         try:
-            resp = await self.ctx.fetch(video, method='HEAD', timeout=10)
+            resp = await self.ctx.fetch(video, method='HEAD', headers=headers, timeout=10)
             return int(resp.headers.get('content-length') or 0)
         except Exception:
             return 0

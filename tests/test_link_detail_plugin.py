@@ -359,3 +359,73 @@ def test_transcode_bitrate_fits_limit():
 def test_probe_duration_missing_file_returns_zero(tmp_path):
     from plugins.link_detail.plugin import LinkDetail
     assert asyncio.run(LinkDetail._probe_duration(tmp_path / 'nope.mp4')) == 0
+
+
+def _bili_plugin(fetch):
+    from plugins.link_detail.plugin import LinkDetail
+    plugin = LinkDetail.__new__(LinkDetail)
+    plugin.options = {'send_video': True, 'send_video_max_minutes': 10, 'send_video_max_mb': 100}
+    plugin.ctx = SimpleNamespace(fetch=fetch)
+    return plugin
+
+
+def _bili_detail(size=1024):
+    from plugins.link_detail.model import Detail
+    return Detail(title='航线', video='https://upos.example.edge.cn/v.mp4?e=t',
+                  duration_seconds=213, video_referer='https://www.bilibili.com/',
+                  video_size=size)
+
+
+def _video_adapter(sent):
+    async def call_action(name, params=None):
+        sent.append((name, params))
+        return {}
+    return SimpleNamespace(call_action=call_action)
+
+
+def test_bili_video_downloads_with_referer_and_sends_inline():
+    calls = []
+
+    async def fetch(url, **kwargs):
+        calls.append((url, kwargs))
+        return SimpleNamespace(status_code=200, content=b'mp4bytes', headers={})
+
+    sent = []
+    plugin = _bili_plugin(fetch)
+    ok = asyncio.run(plugin._send_video(_video_adapter(sent), message('x', group='123456'),
+                                        'bilibili', _bili_detail()))
+    assert ok and calls[0][1]['headers']['Referer'] == 'https://www.bilibili.com/'
+    assert sent == [('send_group_msg', {'group_id': 123456, 'message': [
+        {'type': 'video', 'data': {'file': 'base64://bXA0Ynl0ZXM='}}]})]
+
+
+def test_bili_video_download_403_keeps_card_only():
+    async def fetch(url, **kwargs):
+        return SimpleNamespace(status_code=403, content=b'forbidden', headers={})
+
+    sent = []
+    plugin = _bili_plugin(fetch)
+    ok = asyncio.run(plugin._send_video(_video_adapter(sent), message('x', group='123456'),
+                                        'bilibili', _bili_detail()))
+    assert not ok and not sent
+
+
+def test_bili_video_over_inline_cap_goes_transcode_with_referer(monkeypatch):
+    async def fetch(url, **kwargs):
+        raise AssertionError('超限不应整段下载')
+
+    seen = {}
+
+    async def fake_transcode(self, video, detail, limit_mb, key, size=0, referer=''):
+        seen.update(limit_mb=limit_mb, size=size, referer=referer)
+        return 'base64://dHJhbnNjb2RlZA=='
+
+    from plugins.link_detail.plugin import LinkDetail
+    monkeypatch.setattr(LinkDetail, '_transcode', fake_transcode)
+    sent = []
+    plugin = _bili_plugin(fetch)
+    ok = asyncio.run(plugin._send_video(_video_adapter(sent), message('x', group='123456'),
+                                        'bilibili', _bili_detail(size=80 * 1024 * 1024)))
+    assert ok and seen == {'limit_mb': 100, 'size': 80 * 1024 * 1024,
+                           'referer': 'https://www.bilibili.com/'}
+    assert sent[0][1]['message'][0]['data']['file'] == 'base64://dHJhbnNjb2RlZA=='

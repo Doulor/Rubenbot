@@ -75,6 +75,45 @@ def test_video_prefers_api_no_second_fetch_and_keeps_part():
     assert out.stats == {'播放': 902, '点赞': 0} and out.published == '2023-11-14'
 
 
+PLAY = BAPI + 'player/playurl?avid=42&cid=7&qn=64&fnval=1'
+STREAM = 'https://upos.example.edge.cn/video.mp4?e=token'
+
+
+def bili_data(**extra):
+    return dict(bvid=BV, aid=42, cid=7, title='航线', owner={'name': '绒鸟'},
+                pic='//i.example/cover.jpg', desc='候鸟调查', duration=213,
+                pubdate=1700000000, stat={'view': 902}, **extra)
+
+
+def test_bili_video_attaches_guest_stream_and_duration_seconds():
+    play = {'code': 0, 'data': {'quality': 64, 'durl': [{'url': STREAM, 'size': 51973319}]}}
+    out, calls = run('bilibili', VIDEO, {VIEW: {'code': 0, 'data': bili_data()}, PLAY: play})
+    assert calls == [VIEW, PLAY]
+    assert out.video == STREAM and out.video_referer == 'https://www.bilibili.com/'
+    assert out.video_size == 51973319 and out.duration_seconds == 213 and out.duration == '3:33'
+
+
+def test_bili_video_part_uses_page_cid():
+    data = bili_data(pages=[{'page': 1, 'part': '上', 'duration': 100, 'cid': 7},
+                            {'page': 2, 'part': '下', 'duration': 82, 'cid': 8}])
+    play2 = BAPI + 'player/playurl?avid=42&cid=8&qn=64&fnval=1'
+    play = {'code': 0, 'data': {'durl': [{'url': STREAM, 'size': 10}]}}
+    out, calls = run('bilibili', VIDEO + '?p=2', {VIEW: {'code': 0, 'data': data}, play2: play})
+    assert calls == [VIEW, play2] and out.video == STREAM and out.duration_seconds == 82
+
+
+@pytest.mark.parametrize('play', [
+    {'code': -404, 'message': '啥都木有'},
+    {'code': 0, 'data': {'durl': [{'url': STREAM, 'size': 1}, {'url': STREAM, 'size': 1}]}},
+    {'code': 0, 'data': {'dash': {'video': [{'id': 32}], 'audio': [{'id': 30280}]}}},
+    {'code': 0, 'data': {'durl': [{'url': 'http://upos.example/v.mp4', 'size': 1}]}},
+    FetchError('站点返回 HTTP 412'),
+])
+def test_bili_video_stream_unavailable_keeps_card(play):
+    out, _ = run('bilibili', VIDEO, {VIEW: {'code': 0, 'data': bili_data()}, PLAY: play})
+    assert out.title == '航线' and out.video == '' and out.duration_seconds == 213
+
+
 def test_short_video_reuses_resolved_page_when_api_unavailable():
     short = 'https://b23.tv/A9Bc'
     data = {'video': {'viewInfo': {'bvid': BV, 'title': '恒星', 'owner': {'name': '星友'}}}}

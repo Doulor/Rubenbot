@@ -1,7 +1,7 @@
 # 由 WebUI 插件详情页保存为 config.yaml；启用和授权另在插件页设置。
 cooldown_seconds: 120  # 同群同链接冷却（秒）
 max_links: 3  # 单条消息的链接上限
-send_video: true  # 发送视频（只发直链，不下载）
+send_video: true  # 发送视频（B 站验 Referer 由插件带头下载，其余只发直链）
 send_video_max_minutes: 10  # 发送视频的时长上限（分钟），0 不限
 send_video_max_mb: 100  # 发送视频的体积上限（MB），0 不限
 transcode_large_video: true  # 大视频用 ffmpeg 转码压缩后发送
